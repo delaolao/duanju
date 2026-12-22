@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "红果短剧",
+  "productName": "HongguoDesktop",
   "version": "0.1.0",
   "identifier": "com.hongguo.desktop",
   "build": {
