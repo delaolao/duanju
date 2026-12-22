@@ -60,5 +60,5 @@ jobs:
           releaseBody: "macOS (.dmg) 与 Windows (.exe / .msi) 双端安装包。"
           releaseDraft: true
           prerelease: false
-          assetNamePattern: "hongguo-desktop_[version]_[platform]_[arch]_[bundle]"
+          assetNamePattern: "hongguo-desktop_[version]_[platform]_[arch].[ext]"
           args: ${{ matrix.args }}
