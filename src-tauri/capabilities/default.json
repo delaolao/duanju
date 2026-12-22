@@ -1,0 +1,35 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for Hongguo Short Drama desktop app",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "https://hongguoduanju.com/*",
+      "https://*.hongguoduanju.com/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "global-shortcut:default",
+    "opener:default",
+    "allow-get-desktop-state",
+    "allow-toggle-always-on-top",
+    "allow-toggle-mini-mode",
+    "allow-open-mini-player",
+    "allow-close-mini-player",
+    "allow-set-mini-orientation",
+    "allow-toggle-mini-autohide",
+    "allow-toggle-mini-pin",
+    "allow-boss-hide",
+    "allow-navigate-home",
+    "allow-open-external-url",
+    "allow-get-bridge-status",
+    "allow-fetch-full-episodes",
+    "allow-prefetch-series",
+    "allow-get-cloud-progress",
+    "allow-sync-cloud-progress",
+    "allow-resolve-episode-stream"
+  ]
+}

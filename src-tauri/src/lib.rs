@@ -1,0 +1,1250 @@
+mod hg;
+mod state;
+
+use hg::{account::CloudProgress, api::SeriesEpisodes, BridgeStatus, HgEngine, ResolvedStream};
+use state::{
+    AppState, DesktopStateSnapshot, MiniProgressUpdate, MiniSession, MINI_HEIGHT, MINI_LAND_HEIGHT,
+    MINI_LAND_WIDTH, MINI_WIDTH,
+};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::NewWindowResponse;
+use tauri::{
+    AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, Theme, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
+use url::Url;
+
+const HOME_URL: &str = "https://hongguoduanju.com/";
+const INJECT_SCRIPT: &str = include_str!("inject.js");
+#[cfg(target_os = "macos")]
+const MACOS_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
+
+struct TrayHandles {
+    pin_item: CheckMenuItem<tauri::Wry>,
+    mini_item: CheckMenuItem<tauri::Wry>,
+    mini_autohide_item: CheckMenuItem<tauri::Wry>,
+}
+
+fn is_allowed_in_app(url: &Url) -> bool {
+    match url.scheme() {
+        "about" | "blob" | "data" => return true,
+        "http" | "https" => {}
+        _ => return false,
+    }
+
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+
+    const ALLOWED_SUFFIXES: &[&str] = &[
+        "hongguoduanju.com",
+        "douyin.com",
+        "bytedance.com",
+        "byteimg.com",
+        "bytetos.com",
+        "snssdk.com",
+        "zjbyte.net",
+        "zijieapi.com",
+        "fanqienovel.com",
+        "fqnovelstatic.com",
+        "novelquickapp.com",
+        "qznovelvod.com",
+        "yhgfb-cn-static.com",
+        "toutiao.com",
+        "ixigua.com",
+        "bdstatic.com",
+        "captcha.bytedance.com",
+    ];
+
+    ALLOWED_SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
+fn sync_frontend_state(app: &AppHandle, snapshot: &DesktopStateSnapshot) {
+    if let Some(tray) = app.try_state::<TrayHandles>() {
+        let _ = tray.pin_item.set_checked(snapshot.always_on_top);
+        let _ = tray.mini_item.set_checked(snapshot.mini_mode);
+        let _ = tray.mini_autohide_item.set_checked(snapshot.mini_autohide);
+    }
+    if let Ok(payload) = serde_json::to_string(snapshot) {
+        if let Some(win) = app.get_webview_window("main") {
+            let js = format!("window.__HONGGUO_DESKTOP__?.syncState({payload});");
+            let _ = win.eval(&js);
+        }
+        if let Some(mini) = app.get_webview_window("mini") {
+            let js = format!("window.__HG_MINI__?.syncState({payload});");
+            let _ = mini.eval(&js);
+        }
+    }
+}
+
+fn show_toast(app: &AppHandle, message: &str) {
+    if let Ok(encoded) = serde_json::to_string(message) {
+        if let Some(mini) = app.get_webview_window("mini") {
+            if mini.is_visible().unwrap_or(false) {
+                let _ = mini.eval(format!("window.__HG_MINI__?.showToast({encoded});"));
+            }
+        }
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.eval(format!("window.__HONGGUO_DESKTOP__?.showToast({encoded});"));
+        }
+    }
+}
+
+fn push_progress_to_main(app: &AppHandle, update: &MiniProgressUpdate) {
+    let state = app.state::<AppState>();
+    {
+        let mut guard = state.inner.lock().unwrap();
+        guard.last_mini_progress = Some(update.clone());
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        if let Ok(payload) = serde_json::to_string(update) {
+            let _ = win.eval(format!(
+                "window.__HONGGUO_DESKTOP__?.syncLocalProgress({payload});"
+            ));
+        }
+    }
+}
+
+fn show_and_focus_main(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn capture_normal_bounds(win: &WebviewWindow, state: &AppState) {
+    let mut guard = state.inner.lock().unwrap();
+    if win.is_minimized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let scale = win.scale_factor().unwrap_or(1.0);
+    if let Ok(size) = win.inner_size() {
+        let logical_w = size.width as f64 / scale;
+        let logical_h = size.height as f64 / scale;
+        if logical_w >= 640.0 && logical_h >= 520.0 {
+            guard.normal_bounds.width = logical_w;
+            guard.normal_bounds.height = logical_h;
+        }
+    }
+    if let Ok(pos) = win.outer_position() {
+        guard.normal_bounds.x = Some(pos.x);
+        guard.normal_bounds.y = Some(pos.y);
+    }
+}
+
+fn apply_toggle_always_on_top(app: &AppHandle) -> Result<DesktopStateSnapshot, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+    let state = app.state::<AppState>();
+
+    let next_pin = {
+        let mut guard = state.inner.lock().unwrap();
+        guard.always_on_top = !guard.always_on_top;
+        guard.always_on_top
+    };
+
+    win.set_always_on_top(next_pin).map_err(|e| e.to_string())?;
+    let snap = state.snapshot();
+    sync_frontend_state(app, &snap);
+    show_toast(
+        app,
+        if next_pin {
+            "📌 已开启窗口置顶"
+        } else {
+            "已取消窗口置顶"
+        },
+    );
+    Ok(snap)
+}
+
+fn apply_open_mini_player(
+    app: &AppHandle,
+    mut session: MiniSession,
+) -> Result<DesktopStateSnapshot, String> {
+    let state = app.state::<AppState>();
+
+    let (pin, landscape) = {
+        let mut guard = state.inner.lock().unwrap();
+        guard.mini_session_seq += 1;
+        session.session_id = guard.mini_session_seq;
+        guard.mini_session = Some(session.clone());
+        if let Some(ep) = session.episodes.get(session.current_index) {
+            guard.last_mini_progress = Some(MiniProgressUpdate {
+                series_id: session.series_id.clone(),
+                vid: ep.vid.clone(),
+                vid_index: ep.vid_index,
+                current_time: session.current_time,
+                preferred_quality: Some(session.preferred_quality.clone()),
+                playback_rate: Some(session.playback_rate),
+                auto_next: Some(session.auto_next),
+                muted: Some(session.muted),
+                volume: Some(session.volume),
+            });
+        } else {
+            guard.last_mini_progress = None;
+        }
+        guard.mini_mode = true;
+        guard.mini_hidden_by_hover = false;
+        guard.mini_grace_until = Some(Instant::now() + Duration::from_millis(1800));
+        (guard.mini_pin, guard.mini_landscape)
+    };
+
+    // Pause underlying main player so audio never doubles
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.eval("window.__HONGGUO_DESKTOP__?.pauseForMini();");
+    }
+
+    if let Some(mini_win) = app.get_webview_window("mini") {
+        let _ = mini_win.set_always_on_top(pin);
+        let _ = mini_win.show();
+        let _ = mini_win.unminimize();
+        let _ = mini_win.set_focus();
+        if let Ok(payload) = serde_json::to_string(&session) {
+            let _ = mini_win.eval(format!("window.__HG_MINI__?.loadSession({payload});"));
+        }
+        if let (Ok(pos), Ok(size)) = (mini_win.outer_position(), mini_win.outer_size()) {
+            let mut guard = state.inner.lock().unwrap();
+            guard.mini_rect = Some((pos.x, pos.y, size.width as i32, size.height as i32));
+        }
+    } else {
+        let (target_w, target_h) = if landscape {
+            (MINI_LAND_WIDTH, MINI_LAND_HEIGHT)
+        } else {
+            (MINI_WIDTH, MINI_HEIGHT)
+        };
+
+        let mini_win = WebviewWindowBuilder::new(
+            app,
+            "mini",
+            WebviewUrl::App("mini.html".into()),
+        )
+        .title("红果短剧 · 小窗播放")
+        .inner_size(target_w, target_h)
+        .min_inner_size(200.0, 140.0)
+        .decorations(false)
+        .transparent(true)
+        .resizable(true)
+        .always_on_top(pin)
+        .shadow(true)
+        .theme(Some(Theme::Dark))
+        .build()
+        .map_err(|e| format!("创建小窗失败: {e}"))?;
+
+        // Position neatly near the top-right corner of the main window's monitor
+        let monitor_opt = app
+            .get_webview_window("main")
+            .and_then(|w| w.current_monitor().ok().flatten())
+            .or_else(|| mini_win.primary_monitor().ok().flatten());
+        if let Some(monitor) = monitor_opt {
+            let scale = monitor.scale_factor();
+            let mp = monitor.position();
+            let ms = monitor.size();
+            let win_w = (target_w * scale) as i32;
+            let margin = (24.0 * scale) as i32;
+            let top_margin = (56.0 * scale) as i32;
+            let x = mp.x + ms.width as i32 - win_w - margin;
+            let y = mp.y + top_margin;
+            let _ = mini_win.set_position(PhysicalPosition::new(x, y));
+        }
+
+        if let (Ok(pos), Ok(size)) = (mini_win.outer_position(), mini_win.outer_size()) {
+            let mut guard = state.inner.lock().unwrap();
+            guard.mini_rect = Some((pos.x, pos.y, size.width as i32, size.height as i32));
+        }
+
+        let app_ev = app.clone();
+        mini_win.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                let st = app_ev.state::<AppState>();
+                let (was_mini, last_prog) = {
+                    let mut guard = st.inner.lock().unwrap();
+                    let was = guard.mini_mode;
+                    let prog = guard.last_mini_progress.take();
+                    guard.mini_mode = false;
+                    guard.mini_hidden_by_hover = false;
+                    guard.mini_rect = None;
+                    guard.mini_grace_until = None;
+                    (was, prog)
+                };
+                let snap = st.snapshot();
+                sync_frontend_state(&app_ev, &snap);
+                if was_mini {
+                    if let (Some(u), Some(main_win)) = (last_prog, app_ev.get_webview_window("main")) {
+                        if let Ok(payload) = serde_json::to_string(&u) {
+                            let _ = main_win.eval(format!(
+                                "window.__HONGGUO_DESKTOP__?.resumeFromMini({payload}, false);"
+                            ));
+                        }
+                    }
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                let st = app_ev.state::<AppState>();
+                if let Some(mw) = app_ev.get_webview_window("mini") {
+                    if mw.is_visible().unwrap_or(false) {
+                        if let (Ok(pos), Ok(size)) = (mw.outer_position(), mw.outer_size()) {
+                            let mut guard = st.inner.lock().unwrap();
+                            guard.mini_rect =
+                                Some((pos.x, pos.y, size.width as i32, size.height as i32));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+
+    let snap = state.snapshot();
+    sync_frontend_state(app, &snap);
+    Ok(snap)
+}
+
+fn apply_close_mini_player(
+    app: &AppHandle,
+    update: Option<MiniProgressUpdate>,
+    focus_main: bool,
+) -> Result<DesktopStateSnapshot, String> {
+    if let Some(ref u) = update {
+        push_progress_to_main(app, u);
+    }
+    let state = app.state::<AppState>();
+    let effective_update = {
+        let mut guard = state.inner.lock().unwrap();
+        let stored = guard.last_mini_progress.take();
+        guard.mini_mode = false;
+        guard.mini_hidden_by_hover = false;
+        guard.mini_rect = None;
+        guard.mini_grace_until = None;
+        update.or(stored)
+    };
+    if let Some(mini_win) = app.get_webview_window("mini") {
+        let _ = mini_win.destroy();
+    }
+    let snap = state.snapshot();
+    sync_frontend_state(app, &snap);
+    if focus_main {
+        show_and_focus_main(app);
+    }
+    if let (Some(u), Some(main_win)) = (effective_update, app.get_webview_window("main")) {
+        if let Ok(payload) = serde_json::to_string(&u) {
+            let flag = if focus_main { "true" } else { "false" };
+            let _ = main_win.eval(format!(
+                "window.__HONGGUO_DESKTOP__?.resumeFromMini({payload}, {flag});"
+            ));
+        }
+    }
+    Ok(snap)
+}
+
+fn apply_restore_from_mini(
+    app: &AppHandle,
+    update: Option<MiniProgressUpdate>,
+) -> Result<DesktopStateSnapshot, String> {
+    apply_close_mini_player(app, update, true)
+}
+
+fn apply_toggle_mini_mode(app: &AppHandle) -> Result<DesktopStateSnapshot, String> {
+    let state = app.state::<AppState>();
+    if app.get_webview_window("mini").is_some() {
+        let _ = apply_close_mini_player(app, None, false);
+        return Ok(state.snapshot());
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.eval("window.__HONGGUO_DESKTOP__?.requestOpenMini();");
+    }
+    Ok(state.snapshot())
+}
+
+fn apply_toggle_mini_pin(app: &AppHandle) -> Result<DesktopStateSnapshot, String> {
+    let state = app.state::<AppState>();
+    let next_pin = {
+        let mut guard = state.inner.lock().unwrap();
+        guard.mini_pin = !guard.mini_pin;
+        guard.mini_pin
+    };
+    if let Some(mini_win) = app.get_webview_window("mini") {
+        let _ = mini_win.set_always_on_top(next_pin);
+    }
+    let snap = state.snapshot();
+    sync_frontend_state(app, &snap);
+    Ok(snap)
+}
+
+fn apply_set_mini_orientation(
+    app: &AppHandle,
+    landscape: bool,
+) -> Result<DesktopStateSnapshot, String> {
+    let state = app.state::<AppState>();
+
+    {
+        let mut guard = state.inner.lock().unwrap();
+        guard.mini_landscape = landscape;
+    }
+
+    if let Some(win) = app.get_webview_window("mini") {
+        let (target_w, target_h) = if landscape {
+            (MINI_LAND_WIDTH, MINI_LAND_HEIGHT)
+        } else {
+            (MINI_WIDTH, MINI_HEIGHT)
+        };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let old_outer = (win.outer_position().ok(), win.outer_size().ok());
+
+        win.set_size(LogicalSize::new(target_w, target_h))
+            .map_err(|e| e.to_string())?;
+
+        // Keep the window's top-right corner anchored and clamped inside the current monitor.
+        if let (Some(pos), Some(size)) = old_outer {
+            let new_w = (target_w * scale) as i32;
+            let new_h = (target_h * scale) as i32;
+            let mut x = pos.x + size.width as i32 - new_w;
+            let mut y = pos.y;
+            if let Ok(Some(monitor)) = win.current_monitor() {
+                let mp = monitor.position();
+                let ms = monitor.size();
+                let max_x = mp.x + ms.width as i32 - new_w;
+                let max_y = mp.y + ms.height as i32 - new_h;
+                x = x.clamp(mp.x, max_x.max(mp.x));
+                y = y.clamp(mp.y, max_y.max(mp.y));
+            }
+            let _ = win.set_position(PhysicalPosition::new(x, y));
+        }
+
+        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            let mut guard = state.inner.lock().unwrap();
+            guard.mini_rect = Some((pos.x, pos.y, size.width as i32, size.height as i32));
+            guard.mini_hidden_by_hover = false;
+            guard.mini_grace_until = Some(Instant::now() + Duration::from_millis(1200));
+        }
+        let _ = win.show();
+    }
+
+    let snap = state.snapshot();
+    sync_frontend_state(app, &snap);
+    Ok(snap)
+}
+
+fn apply_toggle_mini_autohide(app: &AppHandle) -> Result<DesktopStateSnapshot, String> {
+    let state = app.state::<AppState>();
+
+    let (enabled, was_hidden) = {
+        let mut guard = state.inner.lock().unwrap();
+        guard.mini_autohide = !guard.mini_autohide;
+        let was_hidden = guard.mini_hidden_by_hover;
+        if guard.mini_autohide {
+            guard.mini_grace_until = Some(Instant::now() + Duration::from_millis(1400));
+        } else {
+            guard.mini_hidden_by_hover = false;
+            guard.mini_grace_until = None;
+        }
+        (guard.mini_autohide, was_hidden)
+    };
+
+    if !enabled && was_hidden {
+        if let Some(mini_win) = app.get_webview_window("mini") {
+            let _ = mini_win.show();
+            let _ = mini_win.eval("window.__HG_MINI__?.onHoverShow();");
+        }
+    }
+
+    let snap = state.snapshot();
+    sync_frontend_state(app, &snap);
+    show_toast(
+        app,
+        if enabled {
+            "👁️ 已开启小窗移开自动隐藏（悬停恢复）"
+        } else {
+            "已关闭小窗自动隐藏"
+        },
+    );
+    Ok(snap)
+}
+
+fn apply_mini_hover_leave(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("mini") else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let should_hide = {
+        let mut guard = state.inner.lock().unwrap();
+        if !guard.mini_mode || !guard.mini_autohide || guard.mini_hidden_by_hover {
+            false
+        } else {
+            if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+                guard.mini_rect = Some((pos.x, pos.y, size.width as i32, size.height as i32));
+            }
+            guard.mini_grace_until = None;
+            guard.mini_hidden_by_hover = true;
+            true
+        }
+    };
+    if should_hide {
+        let _ = win.hide();
+    }
+}
+
+fn start_mini_autohide_watcher(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(30));
+            let Some(win) = handle.get_webview_window("mini") else {
+                continue;
+            };
+            let state = handle.state::<AppState>();
+
+            let (mini_mode, autohide, hidden_by_hover, saved_rect, grace_until) = {
+                let guard = state.inner.lock().unwrap();
+                (
+                    guard.mini_mode,
+                    guard.mini_autohide,
+                    guard.mini_hidden_by_hover,
+                    guard.mini_rect,
+                    guard.mini_grace_until,
+                )
+            };
+
+            if !mini_mode || !autohide {
+                if hidden_by_hover {
+                    {
+                        let mut guard = state.inner.lock().unwrap();
+                        guard.mini_hidden_by_hover = false;
+                    }
+                    let _ = win.show();
+                    let _ = win.eval("window.__HG_MINI__?.onHoverShow();");
+                }
+                continue;
+            }
+
+            let visible = win.is_visible().unwrap_or(false);
+            if !visible && !hidden_by_hover {
+                continue;
+            }
+
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let rect = if visible {
+                match (win.outer_position(), win.outer_size()) {
+                    (Ok(pos), Ok(size)) => {
+                        let r = (pos.x, pos.y, size.width as i32, size.height as i32);
+                        let mut guard = state.inner.lock().unwrap();
+                        guard.mini_rect = Some(r);
+                        Some(r)
+                    }
+                    _ => saved_rect,
+                }
+            } else {
+                saved_rect
+            };
+
+            let (Some((rx, ry, rw, rh)), Ok(cursor)) = (rect, win.cursor_position()) else {
+                continue;
+            };
+
+            let pad = (2.0 * scale) as i32;
+            let cx = cursor.x as i32;
+            let cy = cursor.y as i32;
+            let inside = cx >= rx - pad
+                && cx <= rx + rw + pad
+                && cy >= ry - pad
+                && cy <= ry + rh + pad;
+
+            if inside {
+                if grace_until.is_some() {
+                    let mut guard = state.inner.lock().unwrap();
+                    guard.mini_grace_until = None;
+                }
+                if hidden_by_hover {
+                    {
+                        let mut guard = state.inner.lock().unwrap();
+                        guard.mini_hidden_by_hover = false;
+                    }
+                    let _ = win.show();
+                    let _ = win.eval("window.__HG_MINI__?.onHoverShow();");
+                }
+            } else if visible {
+                if let Some(until) = grace_until {
+                    if Instant::now() < until {
+                        continue;
+                    }
+                }
+                {
+                    let mut guard = state.inner.lock().unwrap();
+                    if guard.mini_mode && guard.mini_autohide && !guard.mini_hidden_by_hover {
+                        guard.mini_hidden_by_hover = true;
+                    } else {
+                        continue;
+                    }
+                }
+                let _ = win.eval("window.__HG_MINI__?.onHoverHide();");
+                let _ = win.hide();
+            }
+        }
+    });
+}
+
+fn apply_boss_toggle(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let main_vis = app
+        .get_webview_window("main")
+        .map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+        .unwrap_or(false);
+    let mini_vis = app
+        .get_webview_window("mini")
+        .map(|w| w.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+
+    if main_vis || mini_vis {
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.mini_hidden_by_hover = false;
+        }
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.eval("window.__HONGGUO_DESKTOP__?.bossPause();");
+            let _ = win.hide();
+        }
+        if let Some(mini) = app.get_webview_window("mini") {
+            let _ = mini.eval("window.__HG_MINI__?.bossPause();");
+            let _ = mini.hide();
+        }
+    } else {
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.mini_hidden_by_hover = false;
+        }
+        if let Some(mini) = app.get_webview_window("mini") {
+            let _ = mini.show();
+        }
+        show_and_focus_main(app);
+    }
+}
+
+fn apply_go_home(app: &AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+    let url: Url = HOME_URL.parse().map_err(|e: url::ParseError| e.to_string())?;
+    win.navigate(url).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_desktop_state(state: tauri::State<'_, AppState>) -> DesktopStateSnapshot {
+    state.snapshot()
+}
+
+#[tauri::command]
+fn toggle_always_on_top(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
+    apply_toggle_always_on_top(&app)
+}
+
+#[tauri::command]
+fn toggle_mini_mode(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
+    apply_toggle_mini_mode(&app)
+}
+
+#[tauri::command]
+fn open_mini_player(app: AppHandle, session: MiniSession) -> Result<DesktopStateSnapshot, String> {
+    apply_open_mini_player(&app, session)
+}
+
+#[tauri::command]
+fn close_mini_player(
+    app: AppHandle,
+    update: Option<MiniProgressUpdate>,
+) -> Result<DesktopStateSnapshot, String> {
+    apply_close_mini_player(&app, update, false)
+}
+
+#[tauri::command]
+fn restore_from_mini(
+    app: AppHandle,
+    update: Option<MiniProgressUpdate>,
+) -> Result<DesktopStateSnapshot, String> {
+    apply_restore_from_mini(&app, update)
+}
+
+#[tauri::command]
+fn get_mini_session(state: tauri::State<'_, AppState>) -> Option<MiniSession> {
+    state.inner.lock().unwrap().mini_session.clone()
+}
+
+#[tauri::command]
+fn toggle_mini_pin(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
+    apply_toggle_mini_pin(&app)
+}
+
+#[tauri::command]
+fn sync_mini_progress(app: AppHandle, update: MiniProgressUpdate) {
+    push_progress_to_main(&app, &update);
+}
+
+#[tauri::command]
+fn set_mini_orientation(app: AppHandle, landscape: bool) -> Result<DesktopStateSnapshot, String> {
+    apply_set_mini_orientation(&app, landscape)
+}
+
+#[tauri::command]
+fn toggle_mini_autohide(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
+    apply_toggle_mini_autohide(&app)
+}
+
+#[tauri::command]
+fn mini_hover_leave(app: AppHandle) {
+    apply_mini_hover_leave(&app);
+}
+
+#[tauri::command]
+fn boss_hide(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.eval("window.__HONGGUO_DESKTOP__?.bossPause();");
+        win.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn navigate_home(app: AppHandle) -> Result<(), String> {
+    apply_go_home(&app)
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed: Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_bridge_status(engine: tauri::State<'_, Arc<HgEngine>>) -> BridgeStatus {
+    engine.status()
+}
+
+#[tauri::command]
+async fn fetch_full_episodes(
+    engine: tauri::State<'_, Arc<HgEngine>>,
+    series_id: String,
+) -> Result<SeriesEpisodes, String> {
+    engine.fetch_episodes(&series_id).await
+}
+
+#[tauri::command]
+fn prefetch_series(engine: tauri::State<'_, Arc<HgEngine>>, series_id: String) {
+    engine.prefetch_series_bg(series_id);
+}
+
+fn extract_webview_session_cookie(window: &WebviewWindow) -> Option<String> {
+    let url = Url::parse("https://hongguoduanju.com/").ok()?;
+    let cookies = match window.cookies_for_url(url) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[CloudSync] cookies_for_url failed: {e}");
+            return None;
+        }
+    };
+    let mut pairs = Vec::with_capacity(cookies.len());
+    let mut has_session = false;
+    for c in cookies {
+        let name = c.name();
+        if matches!(name, "sessionid" | "sessionid_ss" | "sid_tt") && !c.value().is_empty() {
+            has_session = true;
+        }
+        pairs.push(format!("{name}={}", c.value()));
+    }
+    if has_session {
+        Some(pairs.join("; "))
+    } else {
+        eprintln!("[CloudSync] no sessionid cookie found (total cookies={})", pairs.len());
+        None
+    }
+}
+
+#[tauri::command]
+async fn get_cloud_progress(
+    window: WebviewWindow,
+    engine: tauri::State<'_, Arc<HgEngine>>,
+    series_id: String,
+) -> Result<Option<CloudProgress>, String> {
+    let Some(cookie) = extract_webview_session_cookie(&window) else {
+        return Ok(None);
+    };
+    engine.get_cloud_progress(&cookie, &series_id).await
+}
+
+#[tauri::command]
+async fn sync_cloud_progress(
+    window: WebviewWindow,
+    engine: tauri::State<'_, Arc<HgEngine>>,
+    series_id: String,
+    vid: String,
+    vid_index: u32,
+    current_sec: f64,
+    duration_sec: f64,
+    episode_count: u32,
+) -> Result<bool, String> {
+    let Some(cookie) = extract_webview_session_cookie(&window) else {
+        return Ok(false);
+    };
+    if let Err(err) = engine
+        .sync_cloud_progress(
+            &cookie,
+            &series_id,
+            &vid,
+            vid_index,
+            current_sec,
+            duration_sec,
+            episode_count,
+        )
+        .await
+    {
+        eprintln!("[CloudSync] upload failed: {err}");
+        return Err(err);
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+async fn resolve_episode_stream(
+    engine: tauri::State<'_, Arc<HgEngine>>,
+    series_id: String,
+    vid: String,
+    quality: Option<String>,
+    next_vid: Option<String>,
+    next_vid_2: Option<String>,
+) -> Result<ResolvedStream, String> {
+    engine
+        .resolve_stream(
+            &series_id,
+            &vid,
+            quality.as_deref(),
+            next_vid.as_deref(),
+            next_vid_2.as_deref(),
+        )
+        .await
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
+    let show_item = MenuItem::with_id(app, "tray_show", "显示 / 隐藏窗口", true, None::<&str>)?;
+    let pin_item = CheckMenuItem::with_id(app, "tray_pin", "窗口置顶", true, false, None::<&str>)?;
+    let mini_item =
+        CheckMenuItem::with_id(app, "tray_mini", "独立小窗播放", true, false, None::<&str>)?;
+    let mini_autohide_item = CheckMenuItem::with_id(
+        app,
+        "tray_mini_autohide",
+        "小窗移开自动隐藏",
+        true,
+        true,
+        None::<&str>,
+    )?;
+    let mute_item = MenuItem::with_id(app, "tray_pause", "暂停并静音", true, None::<&str>)?;
+    let home_item = MenuItem::with_id(app, "tray_home", "返回首页", true, None::<&str>)?;
+    let reload_item = MenuItem::with_id(app, "tray_reload", "刷新页面", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "退出红果短剧", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &sep1,
+            &pin_item,
+            &mini_item,
+            &mini_autohide_item,
+            &mute_item,
+            &home_item,
+            &reload_item,
+            &sep2,
+            &quit_item,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip("红果短剧桌面端")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray_show" => apply_boss_toggle(app),
+            "tray_pin" => {
+                let _ = apply_toggle_always_on_top(app);
+            }
+            "tray_mini" => {
+                let _ = apply_toggle_mini_mode(app);
+            }
+            "tray_mini_autohide" => {
+                let _ = apply_toggle_mini_autohide(app);
+            }
+            "tray_pause" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.eval("window.__HONGGUO_DESKTOP__?.bossPause();");
+                }
+            }
+            "tray_home" => {
+                show_and_focus_main(app);
+                let _ = apply_go_home(app);
+            }
+            "tray_reload" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.eval("window.location.reload();");
+                }
+            }
+            "tray_quit" => {
+                let state = app.state::<AppState>();
+                if let Some(win) = app.get_webview_window("main") {
+                    capture_normal_bounds(&win, &state);
+                    state.save_bounds(app);
+                }
+                state.is_quitting.store(true, Ordering::SeqCst);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    if win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false) {
+                        let _ = win.set_focus();
+                    } else {
+                        show_and_focus_main(app);
+                    }
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+
+    Ok(TrayHandles {
+        pin_item,
+        mini_item,
+        mini_autohide_item,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::Submenu;
+    let about = PredefinedMenuItem::about(app, Some("关于红果短剧桌面端"), None)?;
+    let hide = PredefinedMenuItem::hide(app, Some("隐藏红果短剧"))?;
+    let hide_others = PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?;
+    let show_all = PredefinedMenuItem::show_all(app, Some("全部显示"))?;
+    let quit = MenuItem::with_id(app, "menu_quit", "退出红果短剧", true, Some("CmdOrCtrl+Q"))?;
+
+    let app_sub = Submenu::with_items(
+        app,
+        "红果短剧",
+        true,
+        &[
+            &about,
+            &PredefinedMenuItem::separator(app)?,
+            &hide,
+            &hide_others,
+            &show_all,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+
+    let edit_sub = Submenu::with_items(
+        app,
+        "编辑",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, Some("撤销"))?,
+            &PredefinedMenuItem::redo(app, Some("重做"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, Some("剪切"))?,
+            &PredefinedMenuItem::copy(app, Some("复制"))?,
+            &PredefinedMenuItem::paste(app, Some("粘贴"))?,
+            &PredefinedMenuItem::select_all(app, Some("全选"))?,
+        ],
+    )?;
+
+    let back = MenuItem::with_id(app, "menu_back", "后退", true, Some("CmdOrCtrl+["))?;
+    let forward = MenuItem::with_id(app, "menu_forward", "前进", true, Some("CmdOrCtrl+]"))?;
+    let reload = MenuItem::with_id(app, "menu_reload", "刷新页面", true, Some("CmdOrCtrl+R"))?;
+    let home = MenuItem::with_id(app, "menu_home", "返回首页", true, Some("CmdOrCtrl+Shift+O"))?;
+    let help = MenuItem::with_id(app, "menu_help", "快捷键说明", true, Some("CmdOrCtrl+/"))?;
+
+    let nav_sub = Submenu::with_items(
+        app,
+        "导航",
+        true,
+        &[
+            &back,
+            &forward,
+            &reload,
+            &home,
+            &PredefinedMenuItem::separator(app)?,
+            &help,
+        ],
+    )?;
+
+    let pin = MenuItem::with_id(app, "menu_pin", "切换窗口置顶", true, Some("CmdOrCtrl+Shift+T"))?;
+    let mini = MenuItem::with_id(app, "menu_mini", "打开 / 关闭独立小窗", true, Some("CmdOrCtrl+Shift+M"))?;
+    let boss = MenuItem::with_id(app, "menu_boss", "老板键（隐藏并暂停）", true, Some("CmdOrCtrl+Shift+H"))?;
+    let fullscreen = PredefinedMenuItem::fullscreen(app, Some("切换全屏"))?;
+    let minimize = PredefinedMenuItem::minimize(app, Some("最小化"))?;
+
+    let win_sub = Submenu::with_items(
+        app,
+        "窗口",
+        true,
+        &[
+            &pin,
+            &mini,
+            &boss,
+            &PredefinedMenuItem::separator(app)?,
+            &fullscreen,
+            &minimize,
+        ],
+    )?;
+
+    let menu = Menu::with_items(app, &[&app_sub, &edit_sub, &nav_sub, &win_sub])?;
+    app.set_menu(menu)?;
+
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        "menu_quit" => {
+            let state = app.state::<AppState>();
+            if let Some(win) = app.get_webview_window("main") {
+                capture_normal_bounds(&win, &state);
+                state.save_bounds(app);
+            }
+            state.is_quitting.store(true, Ordering::SeqCst);
+            app.exit(0);
+        }
+        "menu_back" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.eval("window.history.back();");
+            }
+        }
+        "menu_forward" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.eval("window.history.forward();");
+            }
+        }
+        "menu_reload" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.eval("window.location.reload();");
+            }
+        }
+        "menu_home" => {
+            let _ = apply_go_home(app);
+        }
+        "menu_help" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.eval("window.__HONGGUO_DESKTOP__?.toggleHelp();");
+            }
+        }
+        "menu_pin" => {
+            let _ = apply_toggle_always_on_top(app);
+        }
+        "menu_mini" => {
+            let _ = apply_toggle_mini_mode(app);
+        }
+        "menu_boss" => {
+            apply_boss_toggle(app);
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+fn setup_global_shortcuts(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let modifier = Modifiers::SUPER | Modifiers::SHIFT;
+    #[cfg(not(target_os = "macos"))]
+    let modifier = Modifiers::CONTROL | Modifiers::SHIFT;
+
+    let boss_shortcut = Shortcut::new(Some(modifier), Code::KeyH);
+    let pin_shortcut = Shortcut::new(Some(modifier), Code::KeyT);
+    let mini_shortcut = Shortcut::new(Some(modifier), Code::KeyM);
+
+    let gs = app.global_shortcut();
+
+    let _ = gs.on_shortcut(boss_shortcut, |app, _shortcut, event| {
+        if event.state() == ShortcutState::Pressed {
+            apply_boss_toggle(app);
+        }
+    });
+
+    let _ = gs.on_shortcut(pin_shortcut, |app, _shortcut, event| {
+        if event.state() == ShortcutState::Pressed {
+            let _ = apply_toggle_always_on_top(app);
+        }
+    });
+
+    let _ = gs.on_shortcut(mini_shortcut, |app, _shortcut, event| {
+        if event.state() == ShortcutState::Pressed {
+            let _ = apply_toggle_mini_mode(app);
+        }
+    });
+}
+
+fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let state = app.state::<AppState>();
+    let bounds = state.inner.lock().unwrap().normal_bounds.clone();
+    let home_url: Url = HOME_URL.parse().expect("valid home url");
+
+    let app_for_nav = app.clone();
+    let app_for_new = app.clone();
+
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home_url))
+        .title("红果短剧")
+        .inner_size(bounds.width, bounds.height)
+        .min_inner_size(380.0, 600.0)
+        .theme(Some(Theme::Dark))
+        .initialization_script(INJECT_SCRIPT)
+        .on_navigation(move |url| {
+            if is_allowed_in_app(url) {
+                true
+            } else {
+                let _ = app_for_nav.opener().open_url(url.as_str(), None::<&str>);
+                false
+            }
+        })
+        .on_new_window(move |url, _features| {
+            if is_allowed_in_app(&url) {
+                if let Some(win) = app_for_new.get_webview_window("main") {
+                    let _ = win.navigate(url);
+                }
+            } else {
+                let _ = app_for_new.opener().open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        });
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .user_agent(MACOS_SAFARI_UA)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    let window = builder.build()?;
+
+    if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    } else {
+        let _ = window.center();
+    }
+
+    let app_for_events = app.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let state = app_for_events.state::<AppState>();
+            if !state.is_quitting.load(Ordering::SeqCst) {
+                api.prevent_close();
+                if let Some(win) = app_for_events.get_webview_window("main") {
+                    capture_normal_bounds(&win, &state);
+                    state.save_bounds(&app_for_events);
+                    let _ = win.eval("window.__HONGGUO_DESKTOP__?.pauseVideo();");
+                    let _ = win.hide();
+                }
+            }
+        }
+        WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+            let state = app_for_events.state::<AppState>();
+            if let Some(win) = app_for_events.get_webview_window("main") {
+                capture_normal_bounds(&win, &state);
+            }
+        }
+        _ => {}
+    });
+
+    Ok(window)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            get_desktop_state,
+            toggle_always_on_top,
+            toggle_mini_mode,
+            open_mini_player,
+            close_mini_player,
+            restore_from_mini,
+            get_mini_session,
+            toggle_mini_pin,
+            sync_mini_progress,
+            set_mini_orientation,
+            toggle_mini_autohide,
+            mini_hover_leave,
+            boss_hide,
+            navigate_home,
+            open_external_url,
+            get_bridge_status,
+            fetch_full_episodes,
+            prefetch_series,
+            get_cloud_progress,
+            sync_cloud_progress,
+            resolve_episode_stream,
+        ])
+        .setup(|app| {
+            let handle = app.handle();
+            app.manage(AppState::load(handle));
+            app.manage(HgEngine::start());
+
+            let tray_handles = setup_tray(handle)?;
+            app.manage(tray_handles);
+
+            #[cfg(target_os = "macos")]
+            setup_macos_menu(handle)?;
+
+            setup_global_shortcuts(handle);
+            create_main_window(handle)?;
+            start_mini_autohide_watcher(handle);
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Hongguo Desktop");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            if !has_visible_windows {
+                show_and_focus_main(app_handle);
+            }
+        }
+
+        if let RunEvent::ExitRequested { .. } = event {
+            let state = app_handle.state::<AppState>();
+            if let Some(win) = app_handle.get_webview_window("main") {
+                capture_normal_bounds(&win, &state);
+                state.save_bounds(app_handle);
+            }
+        }
+    });
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "mini",
+  "description": "Capability for standalone floating mini player window",
+  "windows": ["mini"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "allow-get-desktop-state",
+    "allow-get-mini-session",
+    "allow-close-mini-player",
+    "allow-restore-from-mini",
+    "allow-set-mini-orientation",
+    "allow-toggle-mini-autohide",
+    "allow-mini-hover-leave",
+    "allow-toggle-mini-pin",
+    "allow-sync-mini-progress",
+    "allow-fetch-full-episodes",
+    "allow-resolve-episode-stream"
+  ]
+}
