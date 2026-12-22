@@ -1112,6 +1112,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let app_for_nav = app.clone();
     let app_for_new = app.clone();
 
+    #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home_url))
         .title("红果短剧")
         .inner_size(bounds.width, bounds.height)
