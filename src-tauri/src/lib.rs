@@ -194,7 +194,6 @@ fn apply_open_mini_player(
         } else {
             guard.last_mini_progress = None;
         }
-        guard.mini_mode = true;
         guard.mini_hidden_by_hover = false;
         guard.mini_grace_until = Some(Instant::now() + Duration::from_millis(1800));
         (guard.mini_pin, guard.mini_landscape)
@@ -216,6 +215,10 @@ fn apply_open_mini_player(
         if let (Ok(pos), Ok(size)) = (mini_win.outer_position(), mini_win.outer_size()) {
             let mut guard = state.inner.lock().unwrap();
             guard.mini_rect = Some((pos.x, pos.y, size.width as i32, size.height as i32));
+        }
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.mini_mode = true;
         }
     } else {
         let (target_w, target_h) = if landscape {
@@ -262,6 +265,10 @@ fn apply_open_mini_player(
         if let (Ok(pos), Ok(size)) = (mini_win.outer_position(), mini_win.outer_size()) {
             let mut guard = state.inner.lock().unwrap();
             guard.mini_rect = Some((pos.x, pos.y, size.width as i32, size.height as i32));
+        }
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.mini_mode = true;
         }
 
         let app_ev = app.clone();
@@ -649,17 +656,17 @@ fn toggle_always_on_top(app: AppHandle) -> Result<DesktopStateSnapshot, String> 
 }
 
 #[tauri::command]
-fn toggle_mini_mode(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
+async fn toggle_mini_mode(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
     apply_toggle_mini_mode(&app)
 }
 
 #[tauri::command]
-fn open_mini_player(app: AppHandle, session: MiniSession) -> Result<DesktopStateSnapshot, String> {
+async fn open_mini_player(app: AppHandle, session: MiniSession) -> Result<DesktopStateSnapshot, String> {
     apply_open_mini_player(&app, session)
 }
 
 #[tauri::command]
-fn close_mini_player(
+async fn close_mini_player(
     app: AppHandle,
     update: Option<MiniProgressUpdate>,
 ) -> Result<DesktopStateSnapshot, String> {
@@ -667,7 +674,7 @@ fn close_mini_player(
 }
 
 #[tauri::command]
-fn restore_from_mini(
+async fn restore_from_mini(
     app: AppHandle,
     update: Option<MiniProgressUpdate>,
 ) -> Result<DesktopStateSnapshot, String> {
@@ -680,7 +687,7 @@ fn get_mini_session(state: tauri::State<'_, AppState>) -> Option<MiniSession> {
 }
 
 #[tauri::command]
-fn toggle_mini_pin(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
+async fn toggle_mini_pin(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
     apply_toggle_mini_pin(&app)
 }
 
@@ -690,12 +697,12 @@ fn sync_mini_progress(app: AppHandle, update: MiniProgressUpdate) {
 }
 
 #[tauri::command]
-fn set_mini_orientation(app: AppHandle, landscape: bool) -> Result<DesktopStateSnapshot, String> {
+async fn set_mini_orientation(app: AppHandle, landscape: bool) -> Result<DesktopStateSnapshot, String> {
     apply_set_mini_orientation(&app, landscape)
 }
 
 #[tauri::command]
-fn toggle_mini_autohide(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
+async fn toggle_mini_autohide(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
     apply_toggle_mini_autohide(&app)
 }
 
