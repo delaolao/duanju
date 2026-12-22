@@ -238,6 +238,7 @@ fn apply_open_mini_player(
         .always_on_top(pin)
         .shadow(true)
         .theme(Some(Theme::Dark))
+        .additional_browser_args("--enable-features=PlatformHEVCDecoderSupport")
         .build()
         .map_err(|e| format!("创建小窗失败: {e}"))?;
 
@@ -1118,6 +1119,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .inner_size(bounds.width, bounds.height)
         .min_inner_size(380.0, 600.0)
         .theme(Some(Theme::Dark))
+        .additional_browser_args("--enable-features=PlatformHEVCDecoderSupport")
         .initialization_script(INJECT_SCRIPT)
         .on_navigation(move |url| {
             if is_allowed_in_app(url) {
