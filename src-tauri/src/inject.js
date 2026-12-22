@@ -30,12 +30,21 @@
     };
   } catch (_) {}
 
+  function safeGetStorage(key, fallback = null) {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   const desktopState = {
     always_on_top: false,
     mini_mode: false,
     mini_landscape: false,
     mini_autohide: true,
-    purify: localStorage.getItem(PURIFY_KEY) !== "0",
+    purify: safeGetStorage(PURIFY_KEY) !== "0",
   };
 
   function invoke(cmd, args) {
@@ -769,7 +778,9 @@
         color: #fff;
       }
     `;
-    (document.head || document.documentElement).appendChild(style);
+    const mountTarget = document.head || document.documentElement;
+    if (!mountTarget) return;
+    mountTarget.appendChild(style);
   }
 
   function applyRootClasses() {
@@ -926,13 +937,13 @@
   const AUDIO_MUTED_KEY = "hg_desktop_muted_v1";
   const AUDIO_VOLUME_KEY = "hg_desktop_volume_v1";
   const VALID_FULLPLAY_QUALITIES = new Set(["auto", "1080p", "720p", "540p", "480p", "360p"]);
-  const savedFpQuality = (localStorage.getItem(FULLPLAY_QUALITY_KEY) || "auto").toLowerCase();
+  const savedFpQuality = (safeGetStorage(FULLPLAY_QUALITY_KEY, "auto") || "auto").toLowerCase();
   function readSavedMuted() {
-    const raw = localStorage.getItem(AUDIO_MUTED_KEY);
+    const raw = safeGetStorage(AUDIO_MUTED_KEY, null);
     return raw === null ? true : raw !== "0";
   }
   function readSavedVolume() {
-    const v = Number(localStorage.getItem(AUDIO_VOLUME_KEY));
+    const v = Number(safeGetStorage(AUDIO_VOLUME_KEY, "1"));
     return Number.isFinite(v) && v > 0 && v <= 1 ? v : 1;
   }
   function saveAudioPrefs(muted, volume) {
@@ -950,7 +961,7 @@
     episodes: [],
     currentIndex: 0,
     drawerOpen: true,
-    autoNext: localStorage.getItem(AUTO_NEXT_KEY) !== "0",
+    autoNext: safeGetStorage(AUTO_NEXT_KEY) !== "0",
     playbackRate: 1,
     preferredQuality: VALID_FULLPLAY_QUALITIES.has(savedFpQuality) ? savedFpQuality : "auto",
     activeQuality: "",
@@ -2410,11 +2421,35 @@
     });
   }
 
+  let observerStarted = false;
+  let lastHref = "";
+  const observer = new MutationObserver(() => {
+    makeHeaderDraggable();
+    if (window.location.href !== lastHref) {
+      lastHref = window.location.href;
+      syncFullPlayerHeaderButtons();
+      maybeAutoOpenFullPlayer();
+    }
+    syncRecommendHint();
+    silenceUnderlyingWebVideos();
+  });
+
+  function startObserver() {
+    if (observerStarted || !document.documentElement) return;
+    observerStarted = true;
+    lastHref = window.location.href;
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  }
+
   function boot() {
     injectStyles();
     applyRootClasses();
     makeHeaderDraggable();
     hookHistoryNavigation();
+    startObserver();
     maybeAutoOpenFullPlayer();
     syncRecommendHint();
 
@@ -2429,24 +2464,8 @@
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
+    window.addEventListener("load", boot, { once: true });
   } else {
     boot();
   }
-
-  // Keep macOS drag header & recommend hint intact across SPA route transitions
-  let lastHref = window.location.href;
-  const observer = new MutationObserver(() => {
-    makeHeaderDraggable();
-    if (window.location.href !== lastHref) {
-      lastHref = window.location.href;
-      syncFullPlayerHeaderButtons();
-      maybeAutoOpenFullPlayer();
-    }
-    syncRecommendHint();
-    silenceUnderlyingWebVideos();
-  });
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-  });
 })();
