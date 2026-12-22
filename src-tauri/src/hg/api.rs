@@ -46,6 +46,7 @@ const PLAY_EDGE_HOSTS: &[&str] = &[
 ];
 
 const ALLOWED_MEDIA_DOMAINS: &[&str] = &["qznovelvod.com", "fqnovelvod.com", "douyinvod.com"];
+const PREFER_H264: bool = cfg!(target_os = "windows");
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EpisodeItem {
@@ -138,19 +139,49 @@ impl PlayInfo {
         self.tiers.first().map(|t| t.pixels).unwrap_or(0)
     }
 
+    pub fn best_h264_pixels(&self) -> u32 {
+        self.tiers
+            .iter()
+            .filter(|t| t.primary.codec == "h264")
+            .map(|t| t.pixels)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn prefer_h264_tiers(&mut self) {
+        if self.tiers.iter().any(|t| t.primary.codec == "h264") {
+            self.tiers.retain(|t| t.primary.codec == "h264");
+        }
+    }
+
     fn merge_from(&mut self, other: PlayInfo) {
         for tier in other.tiers {
             if let Some(existing) = self.tiers.iter_mut().find(|t| t.id == tier.id) {
+                let promote_h264 = PREFER_H264
+                    && tier.primary.codec == "h264"
+                    && existing.primary.codec != "h264";
+                if promote_h264 {
+                    existing.primary = tier.primary.clone();
+                }
                 let mut seen: HashSet<String> = existing
                     .variants
                     .iter()
                     .map(|v| format!("{}:{:?}", v.url, v.content_key))
                     .collect();
+                let mut new_h264 = Vec::new();
                 for v in tier.variants {
                     let key = format!("{}:{:?}", v.url, v.content_key);
                     if seen.insert(key) {
-                        existing.variants.push(v);
+                        if promote_h264 && v.codec == "h264" {
+                            new_h264.push(v);
+                        } else {
+                            existing.variants.push(v);
+                        }
                     }
+                }
+                if !new_h264.is_empty() {
+                    new_h264.append(&mut existing.variants);
+                    existing.variants = new_h264;
                 }
             } else {
                 self.tiers.push(tier);
@@ -988,15 +1019,30 @@ async fn read_fallback_model(
 
 async fn try_fallback_codecs(client: &Client, fb: &str) -> Result<PlayInfo, String> {
     let mut last_err = String::from("NO_COMPATIBLE_SOURCE");
-    for (codec, force) in [
-        (Some("1"), None),
-        (Some("0"), Some("h264")),
-        (Some("0"), None),
-        (None, None),
-    ] {
+    let attempts: [(Option<&str>, Option<&str>); 4] = if PREFER_H264 {
+        [
+            (Some("0"), Some("h264")),
+            (Some("0"), None),
+            (None, None),
+            (Some("1"), None),
+        ]
+    } else {
+        [
+            (Some("1"), None),
+            (Some("0"), Some("h264")),
+            (Some("0"), None),
+            (None, None),
+        ]
+    };
+    for (codec, force) in attempts {
         match read_fallback_model(client, fb, codec, force).await {
             Ok(info) => match parse_play_model(&info, false) {
-                Ok(parsed) => return Ok(parsed),
+                Ok(mut parsed) => {
+                    if PREFER_H264 {
+                        parsed.prefer_h264_tiers();
+                    }
+                    return Ok(parsed);
+                }
                 Err(e) => last_err = e,
             },
             Err(e) => last_err = e,
@@ -1020,8 +1066,25 @@ async fn resolve_model_to_play_info(client: &Client, model: &Value) -> Result<Pl
 
     match parse_play_model(model, true) {
         Ok(mut parsed) => {
-            // If inline stream is below 1080p, merge upgraded tiers from fallback_api.
-            if parsed.best_pixels() < 1080 {
+            if PREFER_H264 {
+                // Windows WebView2 lacks built-in HEVC decode: fetch H.264 streams via fallback_api.
+                if parsed.best_h264_pixels() < 1080 {
+                    if let Some(fb) = &fallback_api {
+                        for (codec, force) in [(Some("0"), Some("h264")), (Some("0"), None)] {
+                            if let Ok(info) = read_fallback_model(client, fb, codec, force).await {
+                                if let Ok(upgraded) = parse_play_model(&info, false) {
+                                    parsed.merge_from(upgraded);
+                                    if parsed.best_h264_pixels() >= 1080 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                parsed.prefer_h264_tiers();
+            } else if parsed.best_pixels() < 1080 {
+                // If inline stream is below 1080p, merge upgraded tiers from fallback_api.
                 if let Some(fb) = &fallback_api {
                     for (codec, force) in [(Some("1"), None), (Some("0"), Some("h264"))] {
                         if let Ok(info) = read_fallback_model(client, fb, codec, force).await {
@@ -1065,7 +1128,7 @@ pub async fn fetch_play_url(
         let host_idx = (play_start + idx) % PLAY_EDGE_HOSTS.len();
         let host = PLAY_EDGE_HOSTS[host_idx];
         let identity = devices.get_or_register(client).await?;
-        let req = build_video_tab_request(&identity, vid, host, false);
+        let req = build_video_tab_request(&identity, vid, host, PREFER_H264);
         match execute_json(client, req, 8).await {
             Ok(json) => {
                 if let Some(m) = extract_video_model(&json, vid) {
