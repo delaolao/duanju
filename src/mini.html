@@ -1,9 +1,11 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (C) 2026 delaolao -->
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>红果短剧 · 小窗播放</title>
+    <title>短剧 · 小窗播放</title>
     <style>
       :root {
         --accent: #ff3b5c;
@@ -792,7 +794,7 @@
 
       <div class="hud-top">
         <div class="title-wrap">
-          <span class="title-text" id="title-text">红果短剧</span>
+          <span class="title-text" id="title-text">短剧</span>
           <span class="ep-badge" id="ep-badge">-</span>
         </div>
         <div class="top-actions">
@@ -933,7 +935,7 @@
         const state = {
           sessionId: 0,
           seriesId: null,
-          seriesTitle: "红果短剧",
+          seriesTitle: "短剧",
           episodes: [],
           currentIndex: 0,
           preferredQuality: "auto",
@@ -942,7 +944,7 @@
           playbackRate: 1,
           autoNext: true,
           pin: true,
-          autohide: true,
+          autohide: false,
           landscape: false,
           orientMode: ORIENT_MODES.includes(localStorage.getItem(ORIENT_KEY))
             ? localStorage.getItem(ORIENT_KEY)
@@ -1096,7 +1098,7 @@
           qualityBtn.textContent = `${shownQ} ▾`;
 
           const ep = state.episodes[state.currentIndex];
-          titleEl.textContent = state.seriesTitle || "红果短剧";
+          titleEl.textContent = state.seriesTitle || "短剧";
           epBadgeEl.textContent = ep ? `${ep.vid_index}/${state.episodes.length}` : "-";
         }
 
@@ -1339,7 +1341,7 @@
           if (!session || !session.series_id) return;
           state.sessionId = Number(session.session_id) || state.sessionId;
           state.seriesId = String(session.series_id);
-          state.seriesTitle = session.series_title || "红果短剧";
+          state.seriesTitle = session.series_title || "短剧";
           state.episodes = Array.isArray(session.episodes) ? session.episodes : [];
           state.currentIndex = Math.max(0, Number(session.current_index) || 0);
           state.preferredQuality = session.preferred_quality || "auto";

@@ -1,135 +1,122 @@
-> **ChatGPT / Codex、Gemini、Claude、Grok、Muse 等业务，**
-> **有订阅、续费、升级需求的老板们，随时滴滴我～**
->
-> **新用户提供免费辅助注册 验证 安装 开通 指导服务！**
->
-> **vx：aiyouyou_pro**
->
-> **网址：https://aitopvip.com/**
+<p align="center"><img src="assets/app-icon.png" width="112" alt="duanju icon"></p>
 
-## 核心功能
+# duanju
 
-| 能力 | 说明 |
-| --- | --- |
-| **轻量架构与原生硬解** | 基于 Tauri 2.0 + Rust，直接复用系统 WebView（macOS WKWebView / Windows WebView2），无需捆绑完整 Chromium 内核，安装包小、内存占用低，原生支持 H.264 / HEVC 硬解。 |
-| **内置全集播放器** | 在短剧详情/播放页自动接管，或在推荐页按 `U` 键一键进入。内置 Rust 侧片源解析与流媒体解密代理，支持全集选集抽屉、画质切换（`自动` / `360P`–`1080P`）、`0.75×`–`3×` 倍速、自动连播与后续分集预取。 |
-| **多路由编码回退** | 遇到仅提供 ByteVC2 编码的分集时，自动在 `video_tab`、`preload`、`player/v1`、`use_os_player=1` 以及 `fallback_api` 多编码参数间回退重试，尽量获取系统 WebView 兼容的 H.264 / HEVC 片源。 |
-| **独立小窗模式** | 一键开启独立小窗播放（支持自动 / 竖屏 9:16 / 横屏 16:9 切换，快捷键 `R`），默认置顶、支持鼠标移开自动隐藏，播放进度与主窗口实时同步。 |
-| **全局老板键与置顶** | 提供系统级全局快捷键：一键隐藏窗口并自动暂停+静音（老板键）、一键切换独立小窗、一键切换窗口置顶，办公摸鱼切换自如。 |
-| **登录态与进度同步** | 直接访问 `https://hongguoduanju.com/`，完整支持官方手机号验证码及红果/抖音扫码登录，重启免重登；播放进度支持本地持久化与官方账号云端同步。 |
-| **页面净化与轻提示** | 默认隐藏网页端“下载 App”导航项、下载引导按钮与扫码浮层；推荐页左上角留白区常驻 `按 U 进入播放器 · ? 快捷键` 轻提示，点击即可触发，不遮挡视频画面。 |
-| **系统托盘与平台适配** | **macOS**：沉浸式 Overlay 标题栏、原生菜单栏、关闭隐藏保活、点击 Dock 图标恢复；**Windows**：深色原生标题栏、系统托盘常驻、中英文 NSIS 安装包支持。 |
+**duanju** 是一个精简、专注播放体验的跨平台短剧桌面客户端，基于 Tauri 2、Rust 与系统 WebView 构建。
 
-## 下载与安装
+> **非官方声明**：duanju 是独立的开源技术项目，与红果短剧及其运营主体不存在隶属、合作、代言或授权关系。“红果短剧”等第三方名称仅用于说明兼容对象。
 
-本项目通过 GitHub Actions（`.github/workflows/release.yml`）自动构建以下平台的安装包：
+## 功能特性
 
-| 平台 | 架构 | 安装包格式 | 备注 |
-| --- | --- | --- | --- |
-| **macOS**（10.15+） | Apple Silicon (`arm64`) / Intel (`x64`) | `.dmg` / `.app` | 云端构建未签名／未公证版，首次打开见下方提示 |
-| **Windows** | `x64` | `.exe` (NSIS) / `.msi` | 自动引导安装 WebView2（如系统缺失） |
+- **轻量原生架构**：复用 macOS WKWebView / Windows WebView2，无需捆绑 Chromium，安装包与内存占用较小。
+- **内置全集播放器**：自动接管官网短剧页面，或在推荐流按 `U` 进入。支持完整选集、自动连播、后续分集预取、画质切换（`自动` / `360P`–`1080P`）以及 `0.75×`–`3×` 倍速。
+- **多路由片源解析**：Rust 侧使用匿名设备身份取流；对仅返回 ByteVC2 的分集，在 `video_tab`、`preload`、`player/v1`、`use_os_player=1` 与 `fallback_api` 之间回退，优先获取 WebView 可硬解的 H.264 / HEVC。Windows 的 `自动` 画质会优先选择可用的最佳 H.264 档位。
+- **渐进解密与本地流代理**：支持 AES-128-CTR CENC MP4 完整/渐进解密，通过仅监听 `127.0.0.1` 的带随机 token 的 Range 服务提供给播放器。
+- **独立小窗播放**：支持默认置顶、竖屏/横屏方向切换（`R`）、进度回传；可选“移开自动隐藏”（默认关闭，偏好会持久化）。
+- **全局快捷键**：老板键隐藏并暂停静音、一键小窗、一键置顶。
+- **本地记录**：播放进度、静音/音量、清晰度与连播设置保存在本机，不需要账号。
+- **专注观看的界面**：隐藏直播、登录、注册、评论、收藏、点赞、官网 Logo、弹幕、下载/“扫码安装”引导、官网带解锁限制的选集区及其左下“查看更多/选集 · 全N集”入口、榜单顶部 banner、页脚公司备案信息；官网播放器底部移除画质与倍速入口，仅保留基础播放控制。滚动时官网自动触发的全屏安装引导也会在首帧隐藏。快捷键帮助标题仅显示“快捷键”。
+- **较窄窗口搜索适配**：官网在窄于 1240px 时会隐藏文字搜索框；duanju 在 760–1239px 的桌面宽度下保留并右对齐完整搜索输入框。
 
-### 首次启动提示
+### 明确不提供
 
-- **macOS（未签名／未公证版）**：如提示「已损坏，无法打开」或「无法验证开发者」，先将应用拖入 `应用程序`，再在终端执行：
-  ```sh
-  xattr -cr /Applications/HongguoDesktop.app
-  ```
-  如仍被拦截，请前往 **系统设置 → 隐私与安全性** 点击 **仍要打开**。
-- **Windows**：如遇 Microsoft Defender SmartScreen 拦截提示，点击 **「更多信息」→「仍要运行」** 即可。
+登录、注册、账号云同步、自研弹幕、评论、收藏、点赞、直播入口均不在当前版本范围内。官网右侧选集常常带 App 解锁限制，因此整块隐藏；观看完整分集请使用 `U` 打开内置播放器。
 
 ## 快速上手
 
-1. 启动应用后自动打开红果短剧网页版推荐流，左上角留白区会显示轻提示 **`按 U 进入播放器 | ? 快捷键`**。
-2. 在推荐流刷到想看的剧集时，按 `U`（或点击左上角提示），或直接点进任意短剧详情/播放页，即可进入内置全集播放器。
-3. 播放时按 `E` 展开/收起选集侧栏，使用方向键或滚轮切集；随时按 `Cmd/Ctrl + Shift + M` 切入独立小窗播放。
-4. 按 `?` 可在任意页面打开快捷键说明面板。
+1. 启动后进入官网推荐流。顶部可用推荐、分类、榜单与搜索；首页入口已隐藏。
+2. 直接观看时使用官网基础播放器；需要选集、画质或倍速时按 `U`（或点击左上角“进入播放器”）。
+3. 内置播放器中按 `E` 展开/收起选集，`[` / `]` 调倍速，`F` 全屏，`Cmd/Ctrl + Shift + M` 切换独立小窗。
+4. 按 `?` 查看快捷键帮助。
 
-## 快捷键一览
+### 快捷键
 
 | 功能 | macOS | Windows |
 | :--- | :--- | :--- |
-| 老板键（全局隐藏并暂停静音） | `Cmd + Shift + H` | `Ctrl + Shift + H` |
+| 老板键（隐藏并暂停静音） | `Cmd + Shift + H` | `Ctrl + Shift + H` |
 | 独立小窗播放（全局切换） | `Cmd + Shift + M` | `Ctrl + Shift + M` |
 | 窗口置顶（全局切换） | `Cmd + Shift + T` | `Ctrl + Shift + T` |
-| 进入 / 退出全集硬解播放器 | `U` | `U` |
-| 下一集 / 上一集 | `↓` / `↑` · `J` / `K` · 滚轮 | `↓` / `↑` · `J` / `K` · 滚轮 |
-| 小窗内横/竖方向（自动 / 竖 / 横） | `R` | `R` |
+| 进入 / 退出内置全集播放器 | `U` | `U` |
+| 下一集 / 上一集 | `↓` / `↑`、`J` / `K`、滚轮 | 同左 |
+| 小窗横竖方向（自动/竖/横） | `R` | `R` |
 | 播放 / 暂停 | `Space` | `Space` |
-| 快进 / 快退（5 秒） | `→` / `←` | `→` / `←` |
-| 倍速调节（`0.75×` ~ `3×`） | `[` / `]` | `[` / `]` |
-| 静音 / 清屏 / 全屏 / 选集 | `M` / `C` / `F` / `E` | `M` / `C` / `F` / `E` |
-| 快捷键帮助浮层 | `?` 或 `Cmd + /` | `?` |
+| 快进 / 快退 5 秒 | `→` / `←` | `→` / `←` |
+| 倍速（内置播放器，0.75×–3×） | `[` / `]` | `[` / `]` |
+| 静音 / 清屏 / 全屏 / 选集 | `M` / `C` / `F` / `E` | 同左 |
+| 快捷键帮助 | `?` | `?` |
 
 ## 项目结构
 
 ```text
-hongguo-desktop/
+duanju/
 ├── src/
-│   ├── index.html          # 主入口页面
-│   └── mini.html           # 独立小窗播放器界面
+│   ├── index.html              # 本地跳转/兜底页
+│   └── mini.html               # 独立小窗播放器
 ├── src-tauri/
-│   ├── tauri.conf.json     # Tauri 2.0 窗口与打包配置
-│   ├── Cargo.toml          # Rust 依赖与编译配置
+│   ├── tauri.conf.json         # Tauri 窗口与打包配置
+│   ├── Cargo.toml              # Rust 依赖与构建配置
+│   ├── capabilities/           # Tauri 权限声明
 │   └── src/
-│       ├── main.rs / lib.rs  # 桌面端窗口、托盘、全局快捷键与 IPC 命令
-│       ├── state.rs          # 主窗口/小窗状态与进度管理
-│       ├── inject.js         # 网页注入脚本（全集播放器浮层、轻提示、快捷键、净化）
-│       └── hg/               # Rust 片源引擎（设备签名、剧集列表、多路由取流、MP4 解密代理、云端进度）
-└── .github/workflows/
-    └── release.yml         # macOS (arm64/x64) + Windows (x64) 云端打包发版
+│       ├── main.rs / lib.rs    # 窗口、托盘、全局快捷键、IPC
+│       ├── state.rs            # 主窗/小窗状态、偏好与本地持久化
+│       ├── inject.js           # 官网注入：界面净化、内置播放器、快捷键、小窗联动
+│       └── hg/                 # 匿名设备、API 取流、签名、MP4 解密、本地流服务
+├── docs/                       # 架构、隐私、内部过程记录
+├── assets/app-icon.png         # 1024px 原创源图标
+├── LICENSE                     # GNU GPL v3.0 全文
+└── .github/workflows/          # CI 与发布构建
 ```
 
-## 本地开发与构建
+更详细的数据流、线程与安全边界见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 开发与构建
 
 ### 环境要求
 
-- **Node.js**：`22`（见 `.nvmrc`，`package.json` 要求 `>=22 <23`）
-- **Rust**：`rustup` / `cargo`（stable）
-- **macOS**：Xcode Command Line Tools
-- **Windows**：Microsoft Edge WebView2 + Visual Studio C++ Build Tools
+- **Node.js**：22（`.nvmrc` / `package.json` 约束 `>=22 <23`）
+- **Rust**：stable（`rustup` / `cargo`）
+- **Windows**：Microsoft Edge WebView2、Visual Studio C++ Build Tools
+- **macOS**：Xcode Command Line Tools；当前自动化实机验证以 Windows 为主
 
 ### 常用命令
 
 ```sh
-# 安装依赖
-npm install
+npm ci
 
-# 启动桌面端开发模式（监听 src-tauri 改动自动重编译重启）
+# 启动开发模式
 npm run dev
 
-# 构建当前平台的发布安装包
-# macOS 输出 .dmg / .app，Windows 输出 .exe / .msi
-npm run build
+# 运行 Rust 单元测试
+cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-# 交叉构建 macOS Intel (x64) 包（需在 macOS 上先添加目标）
-rustup target add x86_64-apple-darwin
-npm run tauri build -- --target x86_64-apple-darwin
+# 前端脚本语法检查
+node --check src-tauri/src/inject.js
+
+# 构建当前平台安装包
+npm run build
 ```
 
-> **提示**：由于 Tauri 强依赖目标系统的原生 WebView 与打包工具链，在 macOS 本机仅可原生打包 `macOS arm64` / `macOS x64`（及 Universal）；Windows 安装包请通过 Windows 环境或下方 GitHub Actions 构建。
+Windows 输出 NSIS `.exe` / WiX `.msi`；macOS 输出 `.dmg` / `.app`。发布工作流见 [.github/workflows/release.yml](.github/workflows/release.yml)，PR/push 检查见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
-### 自动发版（GitHub Actions）
+## 隐私与数据
 
-推送版本标签（例如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub Actions 页面手动触发 **`Release Desktop Builds`** 工作流，即可自动并行构建 **macOS (`arm64` / `x64`)** 与 **Windows (`x64`)** 安装包并上传至 Draft Release。
+duanju 没有项目方服务器，也不内置统计、遥测或云同步。详细数据流与本地保存位置见 [PRIVACY.md](PRIVACY.md)。
 
-## 常见问题
+## 已知限制
 
-- **为什么某些分集仍然加载失败（`NO_COMPATIBLE_SOURCE`）？**
-  系统 WebView 原生硬解不支持字节自研的 ByteVC2 编码。内置引擎已自动尝试多路由与 `use_os_player=1`、`fallback_api` 切换 H.264/HEVC；若上游对该分集仅返回不兼容编码或无有效片源，则暂时无法在原生硬解模式下播放。
-- **需要同时支持下载、合并 MP4、自定义源或软解怎么办？**
-  本项目定位为**轻量在线追剧桌面端**。如果你需要多线程下载、整剧 MP4 合并、西饭/河马/自定义源、弹幕表情或 WASM 软解回退，可以参考同系列的 Electron 全功能客户端 [`hongguo-drama`](https://github.com/jackotom/hongguo-drama)。
-- **画质为什么有时回退到 720P？**
-  客户端默认会持久化写入 `1080p` 画质偏好，但未登录状态或上游未提供 1080P 流时，网页端/接口会自动回退到可用最高画质。
+- 项目依赖第三方网页与 App 接口的当前结构；上游改版、风控或接口字段变化可能导致净化规则或播放链路暂时失效。
+- 系统 WebView 不支持 ByteVC2；Windows 播放 HEVC 依赖系统/硬件解码能力，因此自动模式优先 H.264。个别分集若上游无兼容片源会返回 `NO_COMPATIBLE_SOURCE`。
+- 当前未提供 Linux 安装包；macOS 构建配置保留，但发布签名/公证与双平台实机回归需在对应环境执行。
+- 自动化测试集中在 Rust 解析/签名/解密模块；官网 DOM 净化规则和窗口交互仍主要依赖人工与运行级回归。
 
-## 致谢
+## 许可证与致谢
 
-感谢 [@jackotom](https://github.com/jackotom) 开源的 [hongguo-drama](https://github.com/jackotom/hongguo-drama) 项目，本项目参考并借鉴了该仓库的设计思路与实现，在此致以诚挚的感谢。
+本项目以 **GNU General Public License v3.0 only（GPL-3.0-only）** 发布，完整条款见 [LICENSE](LICENSE)。你可以按许可证复制、修改和再分发；分发二进制时须同时提供相应源码并保留许可证与版权声明。
+
+本项目是 **hongguo-desktop** 的精简重构版；`src-tauri/src/hg/` 中多个模块从 [@jackotom/hongguo-drama](https://github.com/jackotom/hongguo-drama)（GPLv3）移植/借鉴，保留其 SPDX 声明；亦感谢 [@xiaoyou-mete/hongguo-desktop](https://github.com/xiaoyou-mete/hongguo-desktop) 的原有桌面端实现。第三方依赖与商标归属见 [NOTICE](NOTICE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 免责声明
 
-本项目为个人学习与技术交流维护的非官方轻量桌面客户端，与红果短剧及其运营主体不存在隶属、合作、代言或官方授权关系。项目中提及的第三方名称与商标仅用于说明适配对象。
-
-- **第三方内容与接口**：视频、图片、文字等内容的著作权归各自权利人所有，接口由对应平台控制，可能随时变更、限流或失效，不保证所有内容永久可播。
-- **使用边界**：请遵守适用法律法规及平台服务条款，不得利用本项目绕过付费、访问权限或保护措施，也不得进行未经授权的复制、传播或商业使用。
-- **责任范围**：本项目按现状提供，不作额外保证；如权利人认为涉及侵权或不当使用，请通过 Issue 提交说明与权属依据，维护者核实后将及时处理。
+- 项目仅供个人学习、技术研究与互操作性实践，不保证任何第三方内容的可用性、完整性或合法性。
+- 视频、图片、文字等内容的著作权归各自权利人所有；本项目不授予任何第三方内容或商标的使用权。
+- 使用本项目访问第三方服务时，应遵守适用法律法规及平台规则；使用者自行承担相关责任。

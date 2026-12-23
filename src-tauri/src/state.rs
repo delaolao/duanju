@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 delaolao
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -19,6 +22,12 @@ pub struct SavedBounds {
     pub height: f64,
     pub x: Option<i32>,
     pub y: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Preferences {
+    #[serde(default)]
+    mini_autohide: bool,
 }
 
 impl Default for SavedBounds {
@@ -141,6 +150,10 @@ impl AppState {
             .and_then(|raw| serde_json::from_str::<SavedBounds>(&raw).ok())
             .map(sanitize_bounds)
             .unwrap_or_default();
+        let preferences = preferences_file_path(app)
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<Preferences>(&raw).ok())
+            .unwrap_or_default();
 
         Self {
             inner: Mutex::new(InnerState {
@@ -148,7 +161,7 @@ impl AppState {
                 mini_mode: false,
                 mini_pin: true,
                 mini_landscape: false,
-                mini_autohide: true,
+                mini_autohide: preferences.mini_autohide,
                 mini_hidden_by_hover: false,
                 mini_rect: None,
                 mini_grace_until: None,
@@ -187,6 +200,24 @@ impl AppState {
             }
         }
     }
+
+    pub fn save_preferences(&self, app: &AppHandle) {
+        let preferences = {
+            let guard = self.inner.lock().unwrap();
+            Preferences {
+                mini_autohide: guard.mini_autohide,
+            }
+        };
+        let Some(path) = preferences_file_path(app) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&preferences) {
+            let _ = fs::write(path, json);
+        }
+    }
 }
 
 fn state_file_path(app: &AppHandle) -> Option<PathBuf> {
@@ -194,6 +225,13 @@ fn state_file_path(app: &AppHandle) -> Option<PathBuf> {
         .app_config_dir()
         .ok()
         .map(|dir| dir.join("window-state.json"))
+}
+
+fn preferences_file_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join("preferences.json"))
 }
 
 fn sanitize_bounds(mut b: SavedBounds) -> SavedBounds {

@@ -1613,8 +1613,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hongguo-desktop"
-version = "0.1.1"
+name = "duanju"
+version = "0.2.0"
 dependencies = [
  "aes",
  "base64 0.23.1",

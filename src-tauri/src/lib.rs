@@ -1,9 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 delaolao
+
 mod hg;
 mod state;
 
 use hg::{
-    account::CloudProgress, api::SeriesEpisodes, danmaku::DanmakuResponse, BridgeStatus, HgEngine,
-    ResolvedStream,
+    api::SeriesEpisodes, BridgeStatus, HgEngine, ResolvedStream,
 };
 use state::{
     AppState, DesktopStateSnapshot, MiniProgressUpdate, MiniSession, MINI_HEIGHT, MINI_LAND_HEIGHT,
@@ -25,6 +27,7 @@ use url::Url;
 
 const HOME_URL: &str = "https://hongguoduanju.com/";
 const INJECT_SCRIPT: &str = include_str!("inject.js");
+const BROWSER_ARGS: &str = "--enable-features=PlatformHEVCDecoderSupport";
 #[cfg(target_os = "macos")]
 const MACOS_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 
@@ -69,6 +72,15 @@ fn is_allowed_in_app(url: &Url) -> bool {
     ALLOWED_SUFFIXES
         .iter()
         .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
+fn open_web_url_external(app: &AppHandle, url: &Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("仅支持打开 http/https 链接".to_string());
+    }
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 fn sync_frontend_state(app: &AppHandle, snapshot: &DesktopStateSnapshot) {
@@ -235,7 +247,7 @@ fn apply_open_mini_player(
             "mini",
             WebviewUrl::App("mini.html".into()),
         )
-        .title("红果短剧 · 小窗播放")
+        .title("短剧 · 小窗播放")
         .inner_size(target_w, target_h)
         .min_inner_size(200.0, 140.0)
         .decorations(false)
@@ -244,7 +256,7 @@ fn apply_open_mini_player(
         .always_on_top(pin)
         .shadow(true)
         .theme(Some(Theme::Dark))
-        .additional_browser_args("--enable-features=PlatformHEVCDecoderSupport")
+        .additional_browser_args(BROWSER_ARGS)
         .build()
         .map_err(|e| format!("创建小窗失败: {e}"))?;
 
@@ -461,6 +473,7 @@ fn apply_toggle_mini_autohide(app: &AppHandle) -> Result<DesktopStateSnapshot, S
         }
         (guard.mini_autohide, was_hidden)
     };
+    state.save_preferences(app);
 
     if !enabled && was_hidden {
         if let Some(mini_win) = app.get_webview_window("mini") {
@@ -510,9 +523,6 @@ fn start_mini_autohide_watcher(app: &AppHandle) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(30));
-            let Some(win) = handle.get_webview_window("mini") else {
-                continue;
-            };
             let state = handle.state::<AppState>();
 
             let (mini_mode, autohide, hidden_by_hover, saved_rect, grace_until) = {
@@ -526,7 +536,17 @@ fn start_mini_autohide_watcher(app: &AppHandle) {
                 )
             };
 
-            if !mini_mode || !autohide {
+            if !mini_mode {
+                // 小窗未打开时无需高频轮询鼠标。
+                std::thread::sleep(Duration::from_millis(220));
+                continue;
+            }
+            let Some(win) = handle.get_webview_window("mini") else {
+                std::thread::sleep(Duration::from_millis(220));
+                continue;
+            };
+
+            if !autohide {
                 if hidden_by_hover {
                     {
                         let mut guard = state.inner.lock().unwrap();
@@ -535,6 +555,8 @@ fn start_mini_autohide_watcher(app: &AppHandle) {
                     let _ = win.show();
                     let _ = win.eval("window.__HG_MINI__?.onHoverShow();");
                 }
+                // 自动隐藏关闭时常驻显示，降低后台唤醒频率。
+                std::thread::sleep(Duration::from_millis(220));
                 continue;
             }
 
@@ -731,12 +753,7 @@ fn navigate_home(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let parsed: Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err("仅支持打开 http/https 链接".into());
-    }
-    app.opener()
-        .open_url(parsed.as_str(), None::<&str>)
-        .map_err(|e| e.to_string())
+    open_web_url_external(&app, &parsed)
 }
 
 #[tauri::command]
@@ -755,88 +772,6 @@ async fn fetch_full_episodes(
 #[tauri::command]
 fn prefetch_series(engine: tauri::State<'_, Arc<HgEngine>>, series_id: String) {
     engine.prefetch_series_bg(series_id);
-}
-
-fn extract_webview_session_cookie(window: &WebviewWindow) -> Option<String> {
-    let url = Url::parse("https://hongguoduanju.com/").ok()?;
-    let cookies = match window.cookies_for_url(url) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("[CloudSync] cookies_for_url failed: {e}");
-            return None;
-        }
-    };
-    let mut pairs = Vec::with_capacity(cookies.len());
-    let mut has_session = false;
-    for c in cookies {
-        let name = c.name();
-        if matches!(name, "sessionid" | "sessionid_ss" | "sid_tt") && !c.value().is_empty() {
-            has_session = true;
-        }
-        pairs.push(format!("{name}={}", c.value()));
-    }
-    if has_session {
-        Some(pairs.join("; "))
-    } else {
-        eprintln!("[CloudSync] no sessionid cookie found (total cookies={})", pairs.len());
-        None
-    }
-}
-
-#[tauri::command]
-async fn get_cloud_progress(
-    window: WebviewWindow,
-    engine: tauri::State<'_, Arc<HgEngine>>,
-    series_id: String,
-) -> Result<Option<CloudProgress>, String> {
-    let Some(cookie) = extract_webview_session_cookie(&window) else {
-        return Ok(None);
-    };
-    engine.get_cloud_progress(&cookie, &series_id).await
-}
-
-#[tauri::command]
-async fn sync_cloud_progress(
-    window: WebviewWindow,
-    engine: tauri::State<'_, Arc<HgEngine>>,
-    series_id: String,
-    vid: String,
-    vid_index: u32,
-    current_sec: f64,
-    duration_sec: f64,
-    episode_count: u32,
-) -> Result<bool, String> {
-    let Some(cookie) = extract_webview_session_cookie(&window) else {
-        return Ok(false);
-    };
-    if let Err(err) = engine
-        .sync_cloud_progress(
-            &cookie,
-            &series_id,
-            &vid,
-            vid_index,
-            current_sec,
-            duration_sec,
-            episode_count,
-        )
-        .await
-    {
-        eprintln!("[CloudSync] upload failed: {err}");
-        return Err(err);
-    }
-    Ok(true)
-}
-
-#[tauri::command]
-async fn fetch_episode_danmaku(
-    engine: tauri::State<'_, Arc<HgEngine>>,
-    series_id: String,
-    vid: String,
-    fresh: Option<bool>,
-) -> Result<DanmakuResponse, String> {
-    Ok(engine
-        .fetch_danmaku(&series_id, &vid, fresh.unwrap_or(false))
-        .await)
 }
 
 #[tauri::command]
@@ -877,7 +812,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let reload_item = MenuItem::with_id(app, "tray_reload", "刷新页面", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "tray_quit", "退出红果短剧", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "退出短剧", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -897,7 +832,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("红果短剧桌面端")
+        .tooltip("duanju")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray_show" => apply_boss_toggle(app),
@@ -969,15 +904,15 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
 #[cfg(target_os = "macos")]
 fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::Submenu;
-    let about = PredefinedMenuItem::about(app, Some("关于红果短剧桌面端"), None)?;
-    let hide = PredefinedMenuItem::hide(app, Some("隐藏红果短剧"))?;
+    let about = PredefinedMenuItem::about(app, Some("关于 duanju"), None)?;
+    let hide = PredefinedMenuItem::hide(app, Some("隐藏短剧"))?;
     let hide_others = PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?;
     let show_all = PredefinedMenuItem::show_all(app, Some("全部显示"))?;
-    let quit = MenuItem::with_id(app, "menu_quit", "退出红果短剧", true, Some("CmdOrCtrl+Q"))?;
+    let quit = MenuItem::with_id(app, "menu_quit", "退出短剧", true, Some("CmdOrCtrl+Q"))?;
 
     let app_sub = Submenu::with_items(
         app,
-        "红果短剧",
+        "duanju",
         true,
         &[
             &about,
@@ -1137,17 +1072,17 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home_url))
-        .title("红果短剧")
+        .title("短剧")
         .inner_size(bounds.width, bounds.height)
         .min_inner_size(380.0, 600.0)
         .theme(Some(Theme::Dark))
-        .additional_browser_args("--enable-features=PlatformHEVCDecoderSupport")
+        .additional_browser_args(BROWSER_ARGS)
         .initialization_script(INJECT_SCRIPT)
         .on_navigation(move |url| {
             if is_allowed_in_app(url) {
                 true
             } else {
-                let _ = app_for_nav.opener().open_url(url.as_str(), None::<&str>);
+                let _ = open_web_url_external(&app_for_nav, url);
                 false
             }
         })
@@ -1157,7 +1092,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                     let _ = win.navigate(url);
                 }
             } else {
-                let _ = app_for_new.opener().open_url(url.as_str(), None::<&str>);
+                let _ = open_web_url_external(&app_for_new, &url);
             }
             NewWindowResponse::Deny
         });
@@ -1228,16 +1163,12 @@ pub fn run() {
             get_bridge_status,
             fetch_full_episodes,
             prefetch_series,
-            get_cloud_progress,
-            sync_cloud_progress,
             resolve_episode_stream,
-            fetch_episode_danmaku,
         ])
         .setup(|app| {
             let handle = app.handle();
             app.manage(AppState::load(handle));
-            let config_dir = handle.path().app_config_dir().ok();
-            app.manage(HgEngine::start_with_config_dir(config_dir));
+            app.manage(HgEngine::start());
 
             let tray_handles = setup_tray(handle)?;
             app.manage(tray_handles);

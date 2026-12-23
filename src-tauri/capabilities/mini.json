@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "mini",
-  "description": "Capability for standalone floating mini player window",
+  "description": "Capability for the duanju standalone floating mini player window",
   "windows": ["mini"],
   "permissions": [
     "core:default",

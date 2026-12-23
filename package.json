@@ -1,8 +1,18 @@
 {
-  "name": "hongguo-desktop",
-  "version": "0.1.1",
+  "name": "duanju",
+  "version": "0.2.0",
   "private": true,
-  "description": "红果短剧跨平台桌面客户端（基于 Tauri 2.0，支持 macOS 与 Windows）",
+  "description": "duanju：精简、专注播放的跨平台短剧桌面客户端（Tauri 2.0）",
+  "license": "GPL-3.0-only",
+  "author": "delaolao",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/delaolao/duanju.git"
+  },
+  "homepage": "https://github.com/delaolao/duanju#readme",
+  "bugs": {
+    "url": "https://github.com/delaolao/duanju/issues"
+  },
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

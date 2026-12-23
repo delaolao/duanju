@@ -485,8 +485,14 @@ async fn register_once(client: &Client, profile: DeviceProfile) -> Result<Device
             continue;
         }
 
-        let text = match resp.text().await {
-            Ok(t) => t,
+        let text = match super::read_response_limited(resp, 2 * 1024 * 1024, "设备注册响应").await {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(_) => {
+                    last_err = format!("设备注册响应不是有效 UTF-8 ({host})");
+                    continue;
+                }
+            },
             Err(e) => {
                 last_err = format!("读取设备注册响应失败 ({host}): {e}");
                 continue;

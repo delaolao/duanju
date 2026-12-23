@@ -8,6 +8,15 @@ use std::collections::HashMap;
 
 type Aes128Ctr = ctr::Ctr128BE<aes::Aes128>;
 
+const MAX_BOX_DEPTH: u8 = 16;
+const MAX_SAMPLE_COUNT: usize = 2_000_000;
+const MAX_TABLE_ENTRIES: usize = 1_000_000;
+
+fn checked_u32(data: &[u8], off: usize) -> Option<u32> {
+    let bytes = data.get(off..off.checked_add(4)?)?;
+    Some(u32::from_be_bytes(bytes.try_into().ok()?))
+}
+
 fn is_container_box(typ: &[u8; 4]) -> bool {
     matches!(
         typ,
@@ -83,33 +92,52 @@ fn read_u16_be(data: &[u8], off: usize) -> u16 {
 }
 
 fn parse_boxes(data: &[u8], start: usize, end: usize) -> Vec<Mp4Box> {
+    parse_boxes_at_depth(data, start, end, 0)
+}
+
+fn parse_boxes_at_depth(data: &[u8], start: usize, end: usize, depth: u8) -> Vec<Mp4Box> {
+    if depth > MAX_BOX_DEPTH || start > end || end > data.len() {
+        return Vec::new();
+    }
     let mut boxes = Vec::new();
     let mut off = start;
-    while off + 8 <= end {
+    while off.checked_add(8).is_some_and(|v| v <= end) {
         let raw_size = read_u32_be(data, off) as usize;
         let mut typ = [0u8; 4];
         typ.copy_from_slice(&data[off + 4..off + 8]);
         let (size, hdr) = if raw_size == 1 {
-            if off + 16 > end {
+            if !off.checked_add(16).is_some_and(|v| v <= end) {
                 break;
             }
-            (read_u64_be(data, off + 8) as usize, 16)
+            let Ok(size) = usize::try_from(read_u64_be(data, off + 8)) else {
+                break;
+            };
+            (size, 16)
         } else if raw_size == 0 {
             (end - off, 8)
         } else {
             (raw_size, 8)
         };
-        if size < hdr || off + size > end {
+        let Some(box_end) = off.checked_add(size) else {
+            break;
+        };
+        if size < hdr || box_end > end {
             break;
         }
         let children = if is_container_box(&typ) {
             let child_start = if &typ == b"meta" {
-                off + hdr + 4
+                let Some(v) = off.checked_add(hdr).and_then(|v| v.checked_add(4)) else {
+                    break;
+                };
+                v
             } else {
-                off + hdr
+                let Some(v) = off.checked_add(hdr) else {
+                    break;
+                };
+                v
             };
-            if child_start <= off + size {
-                Some(parse_boxes(data, child_start, off + size))
+            if child_start <= box_end {
+                Some(parse_boxes_at_depth(data, child_start, box_end, depth + 1))
             } else {
                 None
             }
@@ -123,7 +151,7 @@ fn parse_boxes(data: &[u8], start: usize, end: usize) -> Vec<Mp4Box> {
             hdr,
             children,
         });
-        off += size;
+        off = box_end;
     }
     boxes
 }
@@ -174,8 +202,13 @@ fn read_default_iv_size(data: &[u8], stbl: &Mp4Box) -> usize {
                     if let Some(schi) = find_box(&sinf_sub, b"schi") {
                         let schi_sub = parse_boxes(data, schi.off + schi.hdr, schi.off + schi.size);
                         if let Some(tenc) = find_box(&schi_sub, b"tenc") {
-                            if tenc.size >= tenc.hdr + 8 {
-                                let iv_size = data[tenc.off + tenc.hdr + 7] as usize;
+                            if tenc.size >= tenc.hdr + 7 {
+                                // FullBox header (version/flags) is followed by
+                                // reserved/crypt-skip, isProtected, IV size, then KID.
+                                let iv_size = data
+                                    .get(tenc.off + tenc.hdr + 6)
+                                    .copied()
+                                    .unwrap_or(0) as usize;
                                 if iv_size == 8 || iv_size == 16 {
                                     return iv_size;
                                 }
@@ -202,30 +235,40 @@ fn parse_aux_entries(
     count: usize,
     iv_size: usize,
     has_subsamples: bool,
-) -> Vec<Option<AuxEntry>> {
+) -> Result<Vec<Option<AuxEntry>>, String> {
+    if count > MAX_SAMPLE_COUNT {
+        return Err("CENC 辅助信息条目数量异常".to_string());
+    }
     let mut entries = Vec::with_capacity(count);
     let mut p = start;
     for _ in 0..count {
-        if p + iv_size > end {
-            break;
-        }
-        let iv = data[p..p + iv_size].to_vec();
-        p += iv_size;
+        let iv_end = p
+            .checked_add(iv_size)
+            .filter(|&v| v <= end)
+            .ok_or_else(|| "CENC IV 数据被截断".to_string())?;
+        let iv = data[p..iv_end].to_vec();
+        p = iv_end;
         let subsamples = if has_subsamples {
-            if p + 2 > end {
-                break;
-            }
+            let count_end = p
+                .checked_add(2)
+                .filter(|&v| v <= end)
+                .ok_or_else(|| "CENC 子样本计数被截断".to_string())?;
             let sub_count = read_u16_be(data, p) as usize;
             p += 2;
+            debug_assert_eq!(count_end, p);
+            let table_bytes = sub_count
+                .checked_mul(6)
+                .ok_or_else(|| "CENC 子样本表长度溢出".to_string())?;
+            let table_end = p
+                .checked_add(table_bytes)
+                .filter(|&v| v <= end)
+                .ok_or_else(|| "CENC 子样本表被截断".to_string())?;
             let mut subs = Vec::with_capacity(sub_count);
-            for _ in 0..sub_count {
-                if p + 6 > end {
-                    break;
-                }
+            while p < table_end {
                 let clear = read_u16_be(data, p) as usize;
                 let enc = read_u32_be(data, p + 2) as usize;
-                p += 6;
                 subs.push((clear, enc));
+                p += 6;
             }
             Some(subs)
         } else {
@@ -233,50 +276,75 @@ fn parse_aux_entries(
         };
         entries.push(Some(AuxEntry { iv, subsamples }));
     }
-    entries
+    Ok(entries)
 }
 
-fn parse_track_encryption(data: &[u8], stbl: &Mp4Box, sample_count: usize) -> Vec<Option<AuxEntry>> {
+fn parse_track_encryption(
+    data: &[u8],
+    stbl: &Mp4Box,
+    sample_count: usize,
+) -> Result<Vec<Option<AuxEntry>>, String> {
     let iv_size = read_default_iv_size(data, stbl);
     let Some(children) = &stbl.children else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if let Some(senc) = find_box(children, b"senc") {
-        if senc.size >= 16 {
+        if senc.size >= senc.hdr + 8 {
             let flags = read_u32_be(data, senc.off + 8) & 0x00ff_ffff;
             let count = read_u32_be(data, senc.off + 12) as usize;
+            if count > sample_count || count > MAX_SAMPLE_COUNT {
+                return Err("senc 样本数量与 stsz 不一致".to_string());
+            }
+            let end = senc
+                .off
+                .checked_add(senc.size)
+                .filter(|&v| v <= data.len())
+                .ok_or_else(|| "senc 范围越过文件边界".to_string())?;
             return parse_aux_entries(
                 data,
                 senc.off + 16,
-                senc.off + senc.size,
+                end,
                 count,
                 iv_size,
                 (flags & 2) != 0,
             );
+        } else {
+            return Err("senc box 长度不足".to_string());
         }
     }
 
     let (Some(saiz), Some(saio)) = (find_box(children, b"saiz"), find_box(children, b"saio")) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
+    if saiz.size < saiz.hdr + 8 || saio.size < saio.hdr + 8 {
+        return Err("saiz/saio box 长度不足".to_string());
+    }
+    let saiz_end = saiz
+        .off
+        .checked_add(saiz.size)
+        .filter(|&v| v <= data.len())
+        .ok_or_else(|| "saiz 范围越过文件边界".to_string())?;
     let saiz_flags = read_u32_be(data, saiz.off + 8) & 0x00ff_ffff;
     let mut sp = saiz.off + 12;
     if (saiz_flags & 1) != 0 {
-        sp += 8;
+        sp = sp.checked_add(8).ok_or_else(|| "saiz 偏移溢出".to_string())?;
     }
-    if sp + 5 > saiz.off + saiz.size {
-        return Vec::new();
+    if !sp.checked_add(5).is_some_and(|v| v <= saiz_end) {
+        return Err("saiz 字段被截断".to_string());
     }
     let default_size = data[sp] as usize;
     sp += 1;
     let count = read_u32_be(data, sp) as usize;
+    if count > sample_count || count > MAX_SAMPLE_COUNT {
+        return Err("saiz 样本数量异常".to_string());
+    }
     sp += 4;
     let mut info_sizes = Vec::with_capacity(count);
     if default_size == 0 {
+        if !sp.checked_add(count).is_some_and(|v| v <= saiz_end) {
+            return Err("saiz 表被截断".to_string());
+        }
         for _ in 0..count {
-            if sp >= saiz.off + saiz.size {
-                break;
-            }
             info_sizes.push(data[sp] as usize);
             sp += 1;
         }
@@ -284,64 +352,263 @@ fn parse_track_encryption(data: &[u8], stbl: &Mp4Box, sample_count: usize) -> Ve
         info_sizes.resize(count, default_size);
     }
 
+    let saio_end = saio
+        .off
+        .checked_add(saio.size)
+        .filter(|&v| v <= data.len())
+        .ok_or_else(|| "saio 范围越过文件边界".to_string())?;
     let saio_ver = data[saio.off + 8];
     let saio_flags = read_u32_be(data, saio.off + 8) & 0x00ff_ffff;
     let mut op = saio.off + 12;
     if (saio_flags & 1) != 0 {
-        op += 8;
+        op = op.checked_add(8).ok_or_else(|| "saio 偏移溢出".to_string())?;
     }
-    if op + 4 > saio.off + saio.size {
-        return Vec::new();
+    if !op.checked_add(4).is_some_and(|v| v <= saio_end) {
+        return Err("saio 字段被截断".to_string());
     }
     let entry_count = read_u32_be(data, op) as usize;
     op += 4;
     if entry_count < 1 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let base_offset = if saio_ver == 0 {
-        if op + 4 > saio.off + saio.size {
-            return Vec::new();
+        if !op.checked_add(4).is_some_and(|v| v <= saio_end) {
+            return Err("saio 偏移表被截断".to_string());
         }
         read_u32_be(data, op) as usize
     } else {
-        if op + 8 > saio.off + saio.size {
-            return Vec::new();
+        if !op.checked_add(8).is_some_and(|v| v <= saio_end) {
+            return Err("saio 64 位偏移表被截断".to_string());
         }
-        read_u64_be(data, op) as usize
+        usize::try_from(read_u64_be(data, op)).map_err(|_| "saio 偏移超出平台范围".to_string())?
     };
     if base_offset >= data.len() {
-        return Vec::new();
+        return Err("saio 偏移超出可用数据".to_string());
     }
 
     let total_count = count.min(sample_count).min(info_sizes.len());
     let mut entries = Vec::with_capacity(total_count);
     let mut cursor = base_offset;
     for &info_size in info_sizes.iter().take(total_count) {
-        if info_size < iv_size || cursor + info_size > data.len() {
-            entries.push(None);
-            cursor = cursor.saturating_add(info_size);
-            continue;
+        if info_size < iv_size {
+            return Err("saiz 条目的信息长度小于 IV".to_string());
         }
+        let info_end = cursor
+            .checked_add(info_size)
+            .filter(|&v| v <= data.len())
+            .ok_or_else(|| "saio 指向的辅助信息越界".to_string())?;
         let iv = data[cursor..cursor + iv_size].to_vec();
-        let subsamples = if info_size > iv_size + 2 {
+        let subsamples = if info_size >= iv_size + 2 {
             let sub_count = read_u16_be(data, cursor + iv_size) as usize;
             let mut sub_pos = cursor + iv_size + 2;
+            let table_end = sub_pos
+                .checked_add(sub_count.saturating_mul(6))
+                .filter(|&v| v <= info_end)
+                .ok_or_else(|| "saio 子样本表被截断".to_string())?;
             let mut subs = Vec::with_capacity(sub_count);
-            for _ in 0..sub_count {
-                if sub_pos + 6 > cursor + info_size {
-                    break;
-                }
-                subs.push((read_u16_be(data, sub_pos) as usize, read_u32_be(data, sub_pos + 2) as usize));
+            while sub_pos < table_end {
+                subs.push((
+                    read_u16_be(data, sub_pos) as usize,
+                    read_u32_be(data, sub_pos + 2) as usize,
+                ));
                 sub_pos += 6;
             }
             Some(subs)
-        } else {
+        } else if info_size == iv_size {
             None
+        } else {
+            return Err("saiz 条目长度无法容纳 IV 与子样本计数".to_string());
         };
         entries.push(Some(AuxEntry { iv, subsamples }));
-        cursor += info_size;
+        cursor = info_end;
     }
-    entries
+    Ok(entries)
+}
+
+/// Parses sample tables for one track and returns encrypted sample byte ranges.
+/// `data` only needs to contain the metadata region; sample offsets are checked
+/// against `total_len` so this also works for a fast-start `moov` prefix.
+fn plan_track_samples(
+    data: &[u8],
+    stbl: &Mp4Box,
+    total_len: usize,
+    min_sample_offset: usize,
+) -> Result<Vec<(usize, usize, AuxEntry)>, String> {
+    let Some(children) = &stbl.children else {
+        return Ok(Vec::new());
+    };
+    let Some(stsz) = find_box(children, b"stsz") else {
+        return Ok(Vec::new());
+    };
+    let stco = find_box(children, b"stco");
+    let co64 = find_box(children, b"co64");
+    let Some(stsc) = find_box(children, b"stsc") else {
+        return Ok(Vec::new());
+    };
+    if stco.is_none() && co64.is_none() {
+        return Ok(Vec::new());
+    }
+
+    let stsz_end = stsz
+        .off
+        .checked_add(stsz.size)
+        .filter(|&v| v <= data.len())
+        .ok_or_else(|| "stsz 范围越过文件边界".to_string())?;
+    if stsz.size < stsz.hdr + 12 {
+        return Err("stsz box 长度不足".to_string());
+    }
+    let sample_size = checked_u32(data, stsz.off + stsz.hdr + 4)
+        .ok_or_else(|| "stsz 固定大小被截断".to_string())? as usize;
+    let sample_count = checked_u32(data, stsz.off + stsz.hdr + 8)
+        .ok_or_else(|| "stsz 样本数量被截断".to_string())? as usize;
+    if sample_count > MAX_SAMPLE_COUNT {
+        return Err("stsz 样本数量超过安全上限".to_string());
+    }
+
+    let mut sizes = Vec::with_capacity(sample_count);
+    if sample_size == 0 {
+        let table_start = stsz.off + stsz.hdr + 12;
+        let table_bytes = sample_count
+            .checked_mul(4)
+            .ok_or_else(|| "stsz 样本表长度溢出".to_string())?;
+        let table_end = table_start
+            .checked_add(table_bytes)
+            .filter(|&v| v <= stsz_end)
+            .ok_or_else(|| "stsz 样本表被截断".to_string())?;
+        let mut p = table_start;
+        while p < table_end {
+            sizes.push(read_u32_be(data, p) as usize);
+            p += 4;
+        }
+    } else {
+        let media_bytes = sample_size
+            .checked_mul(sample_count)
+            .filter(|&v| v <= total_len)
+            .ok_or_else(|| "stsz 固定样本总大小超出媒体范围".to_string())?;
+        let _ = media_bytes;
+        sizes.resize(sample_count, sample_size);
+    }
+
+    let (nc, chunk_offs) = if let Some(stco) = stco {
+        if stco.size < stco.hdr + 8 {
+            return Err("stco box 长度不足".to_string());
+        }
+        let off = stco.off + stco.hdr + 4;
+        let nc = checked_u32(data, off).ok_or_else(|| "stco 计数被截断".to_string())? as usize;
+        if nc > MAX_TABLE_ENTRIES {
+            return Err("stco chunk 数量超过安全上限".to_string());
+        }
+        let table_start = off + 4;
+        let table_bytes = nc.checked_mul(4).ok_or_else(|| "stco 表长度溢出".to_string())?;
+        let table_end = table_start
+            .checked_add(table_bytes)
+            .filter(|&v| v <= stco.off + stco.size && v <= data.len())
+            .ok_or_else(|| "stco 表被截断".to_string())?;
+        let mut p = table_start;
+        let mut offs = Vec::with_capacity(nc);
+        while p < table_end {
+            offs.push(read_u32_be(data, p) as usize);
+            p += 4;
+        }
+        (nc, offs)
+    } else {
+        let co64 = co64.expect("checked above");
+        if co64.size < co64.hdr + 8 {
+            return Err("co64 box 长度不足".to_string());
+        }
+        let off = co64.off + co64.hdr + 4;
+        let nc = checked_u32(data, off).ok_or_else(|| "co64 计数被截断".to_string())? as usize;
+        if nc > MAX_TABLE_ENTRIES {
+            return Err("co64 chunk 数量超过安全上限".to_string());
+        }
+        let table_start = off + 4;
+        let table_bytes = nc.checked_mul(8).ok_or_else(|| "co64 表长度溢出".to_string())?;
+        let table_end = table_start
+            .checked_add(table_bytes)
+            .filter(|&v| v <= co64.off + co64.size && v <= data.len())
+            .ok_or_else(|| "co64 表被截断".to_string())?;
+        let mut p = table_start;
+        let mut offs = Vec::with_capacity(nc);
+        while p < table_end {
+            let value = read_u64_be(data, p);
+            offs.push(usize::try_from(value).map_err(|_| "co64 偏移超出平台范围".to_string())?);
+            p += 8;
+        }
+        (nc, offs)
+    };
+
+    if stsc.size < stsc.hdr + 8 {
+        return Err("stsc box 长度不足".to_string());
+    }
+    let stsc_count_off = stsc.off + stsc.hdr + 4;
+    let ns = checked_u32(data, stsc_count_off)
+        .ok_or_else(|| "stsc 计数被截断".to_string())? as usize;
+    if ns > MAX_TABLE_ENTRIES {
+        return Err("stsc 条目超过安全上限".to_string());
+    }
+    let stsc_start = stsc_count_off + 4;
+    let stsc_bytes = ns.checked_mul(12).ok_or_else(|| "stsc 表长度溢出".to_string())?;
+    let stsc_end = stsc_start
+        .checked_add(stsc_bytes)
+        .filter(|&v| v <= stsc.off + stsc.size && v <= data.len())
+        .ok_or_else(|| "stsc 表被截断".to_string())?;
+    let mut stsc_tab = Vec::with_capacity(ns);
+    let mut p = stsc_start;
+    while p < stsc_end {
+        stsc_tab.push((read_u32_be(data, p) as usize, read_u32_be(data, p + 4) as usize));
+        p += 12;
+    }
+
+    let mut chunk_spc = vec![1usize; nc];
+    for (i, &(fc, spc)) in stsc_tab.iter().enumerate() {
+        let nxt = if i + 1 < stsc_tab.len() {
+            stsc_tab[i + 1].0
+        } else {
+            nc.saturating_add(1)
+        };
+        if fc >= 1 {
+            for ci in (fc - 1)..nc.min(nxt.saturating_sub(1)) {
+                chunk_spc[ci] = spc;
+            }
+        }
+    }
+
+    let mut aux_entries = parse_track_encryption(data, stbl, sample_count)?;
+    if aux_entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut entries = Vec::with_capacity(sample_count.min(aux_entries.len()));
+    let mut si = 0usize;
+    for ci in 0..nc {
+        if si >= sample_count {
+            break;
+        }
+        let mut off = chunk_offs[ci];
+        let spc = chunk_spc[ci];
+        for _ in 0..spc {
+            if si >= sample_count {
+                break;
+            }
+            let sz = sizes[si];
+            if off < min_sample_offset {
+                return Err("采样偏移位于 moov 之前".to_string());
+            }
+            let end = off
+                .checked_add(sz)
+                .filter(|&v| v <= total_len)
+                .ok_or_else(|| "加密样本超出媒体范围".to_string())?;
+            if si >= aux_entries.len() {
+                return Err("CENC 辅助信息数量少于样本数量".to_string());
+            }
+            if let Some(entry) = aux_entries[si].take() {
+                entries.push((off, sz, entry));
+            }
+            off = end;
+            si += 1;
+        }
+    }
+    Ok(entries)
 }
 
 fn decrypt_sample_in_place(aes_cipher: &aes::Aes128, entry: &AuxEntry, sample: &mut [u8]) {
@@ -426,16 +693,46 @@ fn rebuild_moov(data: &mut [u8], moov: &Mp4Box) -> Result<Vec<u8>, String> {
         collect_boxes(children, b"stsd", &mut stsd_boxes);
     }
     for b in stsd_boxes {
-        let content = b.off + 8;
-        let count = read_u32_be(data, content + 4) as usize;
+        let content = b
+            .off
+            .checked_add(b.hdr)
+            .filter(|&v| v <= data.len())
+            .ok_or_else(|| "stsd 范围越过文件边界".to_string())?;
+        let box_end = b
+            .off
+            .checked_add(b.size)
+            .filter(|&v| v <= data.len())
+            .ok_or_else(|| "stsd 范围越过文件边界".to_string())?;
+        if b.size < b.hdr + 8 {
+            return Err("stsd box 长度不足".to_string());
+        }
+        let count = checked_u32(data, content + 4)
+            .ok_or_else(|| "stsd 条目数量被截断".to_string())? as usize;
+        if count > MAX_TABLE_ENTRIES {
+            return Err("stsd 条目数量超过安全上限".to_string());
+        }
         let mut p = content + 8;
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
+            if !p.checked_add(8).is_some_and(|v| v <= box_end) {
+                return Err("stsd 样本条目被截断".to_string());
+            }
             let esize = read_u32_be(data, p) as usize;
+            let entry_end = p
+                .checked_add(esize)
+                .filter(|&v| v <= box_end)
+                .ok_or_else(|| "stsd 样本条目长度越界".to_string())?;
+            if esize < 8 {
+                return Err("stsd 样本条目长度不足".to_string());
+            }
             let etyp = &data[p + 4..p + 8];
             if etyp == b"encv" || etyp == b"enca" {
                 let hdr_size = if etyp == b"encv" { 78 } else { 28 };
-                let children = parse_boxes(data, p + 8 + hdr_size, p + esize);
+                let children_start = p
+                    .checked_add(8 + hdr_size)
+                    .filter(|&v| v <= entry_end)
+                    .ok_or_else(|| "加密样本条目头长度不足".to_string())?;
+                let children = parse_boxes(data, children_start, entry_end);
                 let new_type: [u8; 4] = if etyp == b"encv" {
                     let original = find_box(&children, b"sinf").and_then(|sinf| {
                         let s_sub = parse_boxes(data, sinf.off + sinf.hdr, sinf.off + sinf.size);
@@ -475,7 +772,7 @@ fn rebuild_moov(data: &mut [u8], moov: &Mp4Box) -> Result<Vec<u8>, String> {
                 let mut full_entry = Vec::with_capacity(esize);
                 full_entry.extend_from_slice(&[0u8; 4]);
                 full_entry.extend_from_slice(&new_type);
-                full_entry.extend_from_slice(&data[p + 8..p + 8 + hdr_size]);
+                full_entry.extend_from_slice(&data[p + 8..children_start]);
                 for child in &children {
                     if &child.typ != b"sinf" {
                         full_entry.extend_from_slice(&data[child.off..child.off + child.size]);
@@ -485,25 +782,33 @@ fn rebuild_moov(data: &mut [u8], moov: &Mp4Box) -> Result<Vec<u8>, String> {
                 full_entry[0..4].copy_from_slice(&entry_len.to_be_bytes());
                 entries.push(full_entry);
             } else {
-                entries.push(data[p..p + esize].to_vec());
+                entries.push(data[p..entry_end].to_vec());
             }
-            p += esize;
+            p = entry_end;
         }
 
         let mut full_stsd = Vec::new();
-        full_stsd.extend_from_slice(&data[b.off..content + 8]);
+        let header_end = content + 8;
+        full_stsd.extend_from_slice(&data[b.off..header_end]);
         full_stsd[12..16].copy_from_slice(&(entries.len() as u32).to_be_bytes());
         for entry in entries {
             full_stsd.extend_from_slice(&entry);
         }
-        let stsd_len = full_stsd.len() as u32;
+        let stsd_len = u32::try_from(full_stsd.len()).map_err(|_| "stsd 长度溢出".to_string())?;
         full_stsd[0..4].copy_from_slice(&stsd_len.to_be_bytes());
         patches.insert(b.off, full_stsd);
     }
 
     let first = serialize_box(&tree, data, &patches);
-    let delta = (moov.size as i64) - (first.len() as i64);
-    let moov_end = moov.off + moov.size;
+    let delta = moov
+        .size
+        .checked_sub(first.len())
+        .ok_or_else(|| "重建 moov 后长度异常增大".to_string())?;
+    let moov_end = moov
+        .off
+        .checked_add(moov.size)
+        .filter(|&v| v <= data.len())
+        .ok_or_else(|| "moov 范围越过文件边界".to_string())?;
 
     let mut stco_offs = Vec::new();
     let mut co64_offs = Vec::new();
@@ -521,24 +826,50 @@ fn rebuild_moov(data: &mut [u8], moov: &Mp4Box) -> Result<Vec<u8>, String> {
     }
 
     for off in stco_offs {
-        let nc = read_u32_be(data, off + 12) as usize;
+        let Some(nc) = checked_u32(data, off + 12).map(|v| v as usize) else {
+            return Err("stco 计数被截断".to_string());
+        };
+        if nc > MAX_TABLE_ENTRIES
+            || !off
+                .checked_add(16)
+                .and_then(|v| nc.checked_mul(4).and_then(|n| v.checked_add(n)))
+                .is_some_and(|v| v <= data.len())
+        {
+            return Err("stco 表越界".to_string());
+        }
         for i in 0..nc {
             let pos = off + 16 + i * 4;
             let v = read_u32_be(data, pos) as usize;
             if v >= moov_end {
-                let updated = ((v as i64) - delta) as u32;
+                let updated = v
+                    .checked_sub(delta)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| "stco 偏移重建溢出".to_string())?;
                 data[pos..pos + 4].copy_from_slice(&updated.to_be_bytes());
             }
         }
     }
 
     for off in co64_offs {
-        let nc = read_u32_be(data, off + 12) as usize;
+        let Some(nc) = checked_u32(data, off + 12).map(|v| v as usize) else {
+            return Err("co64 计数被截断".to_string());
+        };
+        if nc > MAX_TABLE_ENTRIES
+            || !off
+                .checked_add(16)
+                .and_then(|v| nc.checked_mul(8).and_then(|n| v.checked_add(n)))
+                .is_some_and(|v| v <= data.len())
+        {
+            return Err("co64 表越界".to_string());
+        }
         for i in 0..nc {
             let pos = off + 16 + i * 8;
-            let v = read_u64_be(data, pos) as usize;
-            if v >= moov_end {
-                let updated = ((v as i64) - delta) as u64;
+            let v = read_u64_be(data, pos);
+            let moov_end_u64 = moov_end as u64;
+            if v >= moov_end_u64 {
+                let updated = v
+                    .checked_sub(delta as u64)
+                    .ok_or_else(|| "co64 偏移重建溢出".to_string())?;
                 data[pos..pos + 8].copy_from_slice(&updated.to_be_bytes());
             }
         }
@@ -550,143 +881,68 @@ fn rebuild_moov(data: &mut [u8], moov: &Mp4Box) -> Result<Vec<u8>, String> {
 pub fn decrypt_mp4_buffer(mut data: Vec<u8>, key: &[u8; 16]) -> Result<Vec<u8>, String> {
     let total = data.len();
     let top = parse_boxes(&data, 0, total);
+    if top
+        .last()
+        .and_then(|b| b.off.checked_add(b.size))
+        != Some(total)
+    {
+        return Err("MP4 顶层 box 结构损坏或被截断".to_string());
+    }
     let moov = find_box(&top, b"moov")
         .ok_or_else(|| "MP4 缺少 moov 结构".to_string())?
         .clone();
-
-    struct SamplePlan {
-        entries: Vec<(usize, usize, AuxEntry)>,
-    }
 
     let mut plans = Vec::new();
     let mut stbls = Vec::new();
     collect_boxes(&top, b"stbl", &mut stbls);
 
     for stbl in stbls {
-        let Some(children) = &stbl.children else {
-            continue;
-        };
-        let Some(stsz) = find_box(children, b"stsz") else {
-            continue;
-        };
-        let stco = find_box(children, b"stco");
-        let co64 = find_box(children, b"co64");
-        let Some(stsc) = find_box(children, b"stsc") else {
-            continue;
-        };
-        if stco.is_none() && co64.is_none() {
-            continue;
+        plans.extend(plan_track_samples(&data, stbl, total, 0)?);
+    }
+    plans.sort_by_key(|(off, _, _)| *off);
+    for pair in plans.windows(2) {
+        let prev_end = pair[0]
+            .0
+            .checked_add(pair[0].1)
+            .ok_or_else(|| "样本范围溢出".to_string())?;
+        if prev_end > pair[1].0 {
+            return Err("加密样本范围重叠".to_string());
         }
-
-        let sample_size = read_u32_be(&data, stsz.off + 12) as usize;
-        let sample_count = read_u32_be(&data, stsz.off + 16) as usize;
-        let mut sizes = Vec::with_capacity(sample_count);
-        if sample_size == 0 {
-            for i in 0..sample_count {
-                sizes.push(read_u32_be(&data, stsz.off + 20 + i * 4) as usize);
-            }
-        } else {
-            sizes.resize(sample_count, sample_size);
-        }
-
-        let (nc, chunk_offs) = if let Some(stco) = stco {
-            let nc = read_u32_be(&data, stco.off + 12) as usize;
-            let mut offs = Vec::with_capacity(nc);
-            for i in 0..nc {
-                offs.push(read_u32_be(&data, stco.off + 16 + i * 4) as usize);
-            }
-            (nc, offs)
-        } else {
-            let co64 = co64.unwrap();
-            let nc = read_u32_be(&data, co64.off + 12) as usize;
-            let mut offs = Vec::with_capacity(nc);
-            for i in 0..nc {
-                offs.push(read_u64_be(&data, co64.off + 16 + i * 8) as usize);
-            }
-            (nc, offs)
-        };
-
-        let ns = read_u32_be(&data, stsc.off + 12) as usize;
-        let mut stsc_tab = Vec::with_capacity(ns);
-        for i in 0..ns {
-            stsc_tab.push((
-                read_u32_be(&data, stsc.off + 16 + i * 12) as usize,
-                read_u32_be(&data, stsc.off + 20 + i * 12) as usize,
-            ));
-        }
-
-        let mut chunk_spc = vec![1usize; nc];
-        for i in 0..stsc_tab.len() {
-            let (fc, spc) = stsc_tab[i];
-            let nxt = if i + 1 < stsc_tab.len() {
-                stsc_tab[i + 1].0
-            } else {
-                nc + 1
-            };
-            if fc >= 1 {
-                for ci in (fc - 1)..nc.min(nxt.saturating_sub(1)) {
-                    chunk_spc[ci] = spc;
-                }
-            }
-        }
-
-        let mut aux_entries = parse_track_encryption(&data, stbl, sample_count);
-        if aux_entries.is_empty() {
-            continue;
-        }
-
-        let mut plan_entries = Vec::with_capacity(sample_count);
-        let mut si = 0usize;
-        for ci in 0..nc {
-            if si >= sample_count {
-                break;
-            }
-            let mut off = chunk_offs[ci];
-            let spc = chunk_spc[ci];
-            for _ in 0..spc {
-                if si >= sample_count {
-                    break;
-                }
-                let sz = sizes[si];
-                if off + sz <= total && si < aux_entries.len() {
-                    if let Some(entry) = aux_entries[si].take() {
-                        plan_entries.push((off, sz, entry));
-                    }
-                }
-                off += sz;
-                si += 1;
-            }
-        }
-        plans.push(SamplePlan {
-            entries: plan_entries,
-        });
     }
 
     let aes_cipher = aes::Aes128::new(key.into());
-    for plan in plans {
-        for (off, sz, entry) in plan.entries {
-            decrypt_sample_in_place(&aes_cipher, &entry, &mut data[off..off + sz]);
-        }
+    for (off, sz, entry) in plans {
+        let end = off
+            .checked_add(sz)
+            .filter(|&v| v <= data.len())
+            .ok_or_else(|| "解密样本范围越界".to_string())?;
+        decrypt_sample_in_place(&aes_cipher, &entry, &mut data[off..end]);
     }
 
     let new_moov = rebuild_moov(&mut data, &moov)?;
 
     let mut out = Vec::with_capacity(total);
     let mut off = 0usize;
-    while off + 8 <= total {
+    while off.checked_add(8).is_some_and(|v| v <= total) {
         let raw_size = read_u32_be(&data, off) as usize;
         let typ = &data[off + 4..off + 8];
         let (size, hdr) = if raw_size == 1 {
             if off + 16 > total {
                 break;
             }
-            (read_u64_be(&data, off + 8) as usize, 16)
+            let Ok(size) = usize::try_from(read_u64_be(&data, off + 8)) else {
+                break;
+            };
+            (size, 16)
         } else if raw_size == 0 {
             (total - off, 8)
         } else {
             (raw_size, 8)
         };
-        if size < hdr || off + size > total {
+        let Some(box_end) = off.checked_add(size) else {
+            break;
+        };
+        if size < hdr || box_end > total {
             break;
         }
         if typ == b"moov" {
@@ -694,7 +950,7 @@ pub fn decrypt_mp4_buffer(mut data: Vec<u8>, key: &[u8; 16]) -> Result<Vec<u8>, 
         } else {
             out.extend_from_slice(&data[off..off + size]);
         }
-        off += size;
+        off = box_end;
     }
 
     Ok(out)
@@ -756,7 +1012,7 @@ struct StreamSample {
 pub struct StreamingDecryptPlan {
     pub header_prefix: Vec<u8>,
     pub orig_moov_end: usize,
-    pub delta: i64,
+    pub delta: usize,
     pub out_total: usize,
     aes_cipher: aes::Aes128,
     samples: Vec<StreamSample>,
@@ -785,156 +1041,53 @@ impl StreamingDecryptPlan {
         collect_boxes(&top, b"stbl", &mut stbls);
 
         for stbl in stbls {
-            let Some(children) = &stbl.children else {
-                continue;
-            };
-            let Some(stsz) = find_box(children, b"stsz") else {
-                continue;
-            };
-            let stco = find_box(children, b"stco");
-            let co64 = find_box(children, b"co64");
-            let Some(stsc) = find_box(children, b"stsc") else {
-                continue;
-            };
-            if stco.is_none() && co64.is_none() {
-                continue;
-            }
-
-            // If this track uses saio pointing past `head`, fall back to full-buffer decrypt.
-            if find_box(children, b"senc").is_none() {
-                if let Some(saio) = find_box(children, b"saio") {
-                    let saio_ver = head[saio.off + 8];
-                    let saio_flags = read_u32_be(&head, saio.off + 8) & 0x00ff_ffff;
-                    let mut op = saio.off + 12;
-                    if (saio_flags & 1) != 0 {
-                        op += 8;
-                    }
-                    if op + 4 <= saio.off + saio.size {
-                        let entry_count = read_u32_be(&head, op) as usize;
-                        op += 4;
-                        if entry_count >= 1 {
-                            let base_offset = if saio_ver == 0 && op + 4 <= saio.off + saio.size {
-                                read_u32_be(&head, op) as usize
-                            } else if saio_ver != 0 && op + 8 <= saio.off + saio.size {
-                                read_u64_be(&head, op) as usize
-                            } else {
-                                usize::MAX
-                            };
-                            if base_offset >= head.len() {
-                                return Err("saio 偏移超出头部缓冲".to_string());
-                            }
-                        }
-                    }
-                }
-            }
-
-            let sample_size = read_u32_be(&head, stsz.off + 12) as usize;
-            let sample_count = read_u32_be(&head, stsz.off + 16) as usize;
-            let mut sizes = Vec::with_capacity(sample_count);
-            if sample_size == 0 {
-                for i in 0..sample_count {
-                    sizes.push(read_u32_be(&head, stsz.off + 20 + i * 4) as usize);
-                }
-            } else {
-                sizes.resize(sample_count, sample_size);
-            }
-
-            let (nc, chunk_offs) = if let Some(stco) = stco {
-                let nc = read_u32_be(&head, stco.off + 12) as usize;
-                let mut offs = Vec::with_capacity(nc);
-                for i in 0..nc {
-                    offs.push(read_u32_be(&head, stco.off + 16 + i * 4) as usize);
-                }
-                (nc, offs)
-            } else {
-                let co64 = co64.unwrap();
-                let nc = read_u32_be(&head, co64.off + 12) as usize;
-                let mut offs = Vec::with_capacity(nc);
-                for i in 0..nc {
-                    offs.push(read_u64_be(&head, co64.off + 16 + i * 8) as usize);
-                }
-                (nc, offs)
-            };
-
-            let ns = read_u32_be(&head, stsc.off + 12) as usize;
-            let mut stsc_tab = Vec::with_capacity(ns);
-            for i in 0..ns {
-                stsc_tab.push((
-                    read_u32_be(&head, stsc.off + 16 + i * 12) as usize,
-                    read_u32_be(&head, stsc.off + 20 + i * 12) as usize,
-                ));
-            }
-
-            let mut chunk_spc = vec![1usize; nc];
-            for i in 0..stsc_tab.len() {
-                let (fc, spc) = stsc_tab[i];
-                let nxt = if i + 1 < stsc_tab.len() {
-                    stsc_tab[i + 1].0
-                } else {
-                    nc + 1
-                };
-                if fc >= 1 {
-                    for ci in (fc - 1)..nc.min(nxt.saturating_sub(1)) {
-                        chunk_spc[ci] = spc;
-                    }
-                }
-            }
-
-            let mut aux_entries = parse_track_encryption(&head, stbl, sample_count);
-            if aux_entries.is_empty() {
-                continue;
-            }
-
-            let mut si = 0usize;
-            for ci in 0..nc {
-                if si >= sample_count {
-                    break;
-                }
-                let mut off = chunk_offs[ci];
-                let spc = chunk_spc[ci];
-                for _ in 0..spc {
-                    if si >= sample_count {
-                        break;
-                    }
-                    let sz = sizes[si];
-                    if off < moov_end {
-                        return Err("采样偏移位于 moov 之前".to_string());
-                    }
-                    if off + sz <= orig_total && si < aux_entries.len() {
-                        if let Some(entry) = aux_entries[si].take() {
-                            raw_samples.push((off, sz, entry));
-                        }
-                    }
-                    off += sz;
-                    si += 1;
-                }
+            raw_samples.extend(plan_track_samples(&head, stbl, orig_total, moov_end)?);
+        }
+        if raw_samples.is_empty() {
+            return Err("未找到可解密的加密样本".to_string());
+        }
+        raw_samples.sort_by_key(|(off, _, _)| *off);
+        for pair in raw_samples.windows(2) {
+            let prev_end = pair[0]
+                .0
+                .checked_add(pair[0].1)
+                .ok_or_else(|| "样本范围溢出".to_string())?;
+            if prev_end > pair[1].0 {
+                return Err("加密样本范围重叠".to_string());
             }
         }
-
         let new_moov = rebuild_moov(&mut head, &moov)?;
-        let delta = (moov.size as i64) - (new_moov.len() as i64);
-        let out_total_i64 = (orig_total as i64) - delta;
-        if out_total_i64 <= 0 {
-            return Err("重建 MP4 长度异常".to_string());
-        }
-        let out_total = out_total_i64 as usize;
+        let delta = moov
+            .size
+            .checked_sub(new_moov.len())
+            .ok_or_else(|| "重建 moov 后长度异常增大".to_string())?;
+        let out_total = orig_total
+            .checked_sub(delta)
+            .filter(|&v| v > 0)
+            .ok_or_else(|| "重建 MP4 长度异常".to_string())?;
 
-        let mut header_prefix = Vec::with_capacity(moov.off + new_moov.len());
+        let mut header_prefix = Vec::with_capacity(moov.off.saturating_add(new_moov.len()));
         let mut off = 0usize;
-        while off + 8 <= moov_end {
+        while off.checked_add(8).is_some_and(|v| v <= moov_end) {
             let raw_size = read_u32_be(&head, off) as usize;
             let typ = &head[off + 4..off + 8];
             let (size, hdr) = if raw_size == 1 {
-                if off + 16 > moov_end {
+                if !off.checked_add(16).is_some_and(|v| v <= moov_end) {
                     break;
                 }
-                (read_u64_be(&head, off + 8) as usize, 16)
+                let Ok(size) = usize::try_from(read_u64_be(&head, off + 8)) else {
+                    break;
+                };
+                (size, 16)
             } else if raw_size == 0 {
                 (moov_end - off, 8)
             } else {
                 (raw_size, 8)
             };
-            if size < hdr || off + size > moov_end {
+            let Some(box_end) = off.checked_add(size) else {
+                break;
+            };
+            if size < hdr || box_end > moov_end {
                 break;
             }
             if typ == b"moov" {
@@ -942,22 +1095,32 @@ impl StreamingDecryptPlan {
             } else {
                 header_prefix.extend_from_slice(&head[off..off + size]);
             }
-            off += size;
+            off = box_end;
         }
 
-        let expected_header_len = ((moov_end as i64) - delta) as usize;
+        let expected_header_len = moov_end
+            .checked_sub(delta)
+            .ok_or_else(|| "重建头部长度异常".to_string())?;
         if header_prefix.len() != expected_header_len {
             return Err("重建头部长度与偏移差不一致".to_string());
         }
 
-        let mut samples: Vec<StreamSample> = raw_samples
-            .into_iter()
-            .map(|(orig_off, size, entry)| StreamSample {
-                out_off: ((orig_off as i64) - delta) as usize,
+        let mut samples: Vec<StreamSample> = Vec::with_capacity(raw_samples.len());
+        for (orig_off, size, entry) in raw_samples {
+            let out_off = orig_off
+                .checked_sub(delta)
+                .ok_or_else(|| "样本输出偏移下溢".to_string())?;
+            let out_end = out_off
+                .checked_add(size)
+                .filter(|&v| v <= out_total)
+                .ok_or_else(|| "样本输出范围越界".to_string())?;
+            let _ = out_end;
+            samples.push(StreamSample {
+                out_off,
                 size,
                 entry,
-            })
-            .collect();
+            });
+        }
         samples.sort_by_key(|s| s.out_off);
 
         Ok(Self {
@@ -1022,10 +1185,13 @@ mod tests {
         let key = [0x11u8; 16];
         let ftyp = mk_box(b"ftyp", b"isom\x00\x00\x02\x00isom");
 
-        // Build minimal encv -> avc1 stsd with sinf/frma/schi/tenc(iv_size=8)
+        // Build minimal encv -> avc1 stsd with standard sinf/frma/schi/tenc.
         let frma = mk_box(b"frma", b"avc1");
-        let mut tenc_body = vec![0u8; 20];
-        tenc_body[3] = 8; // iv_size = 8 at offset hdr+7 (hdr=8, +4 ver/flags = 12, +3 = 15 -> index 7 from hdr)
+        let mut tenc_body = vec![0u8; 19];
+        // FullBox header is prepended by mk_full_box; body layout is:
+        // reserved/crypt-skip, isProtected, per-sample IV size, default_KID[16].
+        tenc_body[1] = 1;
+        tenc_body[2] = 8;
         let tenc = mk_full_box(b"tenc", 0, 0, &tenc_body);
         let schi = mk_box(b"schi", &tenc);
         let mut sinf_body = Vec::new();
@@ -1112,8 +1278,8 @@ mod tests {
 
         while raw_pos < mp4.len() {
             let chunk_end = (raw_pos + 37).min(mp4.len());
-            let out_start = ((raw_pos as i64) - plan.delta) as usize;
-            let out_end = ((chunk_end as i64) - plan.delta) as usize;
+            let out_start = raw_pos - plan.delta;
+            let out_end = chunk_end - plan.delta;
             buf[out_start..out_end].copy_from_slice(&mp4[raw_pos..chunk_end]);
             let new_ready = plan.decrypt_available(&mut buf, out_end, &mut next_sample);
             assert!(new_ready >= ready_end);
@@ -1122,5 +1288,64 @@ mod tests {
         }
         assert_eq!(ready_end, plan.out_total);
         assert_eq!(buf, full_expected);
+    }
+
+    #[test]
+    fn tenc_iv_size_reads_standard_field_not_kid_byte() {
+        for (iv_size, kid_first_byte) in [(8u8, 0x10u8), (16u8, 0x08u8), (16u8, 0x00u8)] {
+            let frma = mk_box(b"frma", b"avc1");
+            let mut tenc_body = vec![0u8; 19];
+            tenc_body[1] = 1;
+            tenc_body[2] = iv_size;
+            tenc_body[3] = kid_first_byte;
+            let tenc = mk_full_box(b"tenc", 0, 0, &tenc_body);
+            let schi = mk_box(b"schi", &tenc);
+            let mut sinf_body = frma;
+            sinf_body.extend_from_slice(&schi);
+            let sinf = mk_box(b"sinf", &sinf_body);
+            let mut encv_body = vec![0u8; 78];
+            encv_body.extend_from_slice(&sinf);
+            let encv = mk_box(b"encv", &encv_body);
+            let mut stsd_body = 1u32.to_be_bytes().to_vec();
+            stsd_body.extend_from_slice(&encv);
+            let stsd = mk_full_box(b"stsd", 0, 0, &stsd_body);
+            let stbl_bytes = mk_box(b"stbl", &stsd);
+            let parsed = parse_boxes(&stbl_bytes, 0, stbl_bytes.len());
+            let stbl = find_box(&parsed, b"stbl").expect("stbl");
+            assert_eq!(read_default_iv_size(&stbl_bytes, stbl), iv_size as usize);
+        }
+    }
+
+    #[test]
+    fn malformed_sample_count_is_rejected_without_allocation() {
+        let mut stsz_body = Vec::new();
+        stsz_body.extend_from_slice(&0u32.to_be_bytes());
+        stsz_body.extend_from_slice(&u32::MAX.to_be_bytes());
+        let stsz = mk_full_box(b"stsz", 0, 0, &stsz_body);
+        let stsc = mk_full_box(b"stsc", 0, 0, &0u32.to_be_bytes());
+        let stco = mk_full_box(b"stco", 0, 0, &0u32.to_be_bytes());
+        let mut stbl_body = stsz;
+        stbl_body.extend_from_slice(&stsc);
+        stbl_body.extend_from_slice(&stco);
+        let stbl_bytes = mk_box(b"stbl", &stbl_body);
+        let parsed = parse_boxes(&stbl_bytes, 0, stbl_bytes.len());
+        let stbl = find_box(&parsed, b"stbl").expect("stbl");
+        let err = match plan_track_samples(&stbl_bytes, stbl, stbl_bytes.len(), 0) {
+            Err(err) => err,
+            Ok(_) => panic!("malformed sample count should be rejected"),
+        };
+        assert!(err.contains("安全上限"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn truncated_mp4_returns_error_instead_of_panicking() {
+        let key = [0u8; 16];
+        for bad in [
+            Vec::new(),
+            vec![0, 0, 0, 1, b'm', b'o', b'o', b'v'],
+            vec![0, 0, 0, 8, b'f', b't', b'y', b'p', 1, 2],
+        ] {
+            assert!(decrypt_mp4_buffer(bad, &key).is_err());
+        }
     }
 }

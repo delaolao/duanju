@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 delaolao
+
 fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
@@ -20,10 +23,7 @@ fn main() {
                 "get_bridge_status",
                 "fetch_full_episodes",
                 "prefetch_series",
-                "get_cloud_progress",
-                "sync_cloud_progress",
                 "resolve_episode_stream",
-                "fetch_episode_danmaku",
             ]),
         ),
     )

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Hongguo Short Drama desktop app",
+  "description": "Default capability for the duanju desktop app",
   "windows": ["main"],
   "remote": {
     "urls": [
@@ -10,10 +10,7 @@
     ]
   },
   "permissions": [
-    "core:default",
     "core:window:allow-start-dragging",
-    "global-shortcut:default",
-    "opener:default",
     "allow-get-desktop-state",
     "allow-toggle-always-on-top",
     "allow-toggle-mini-mode",
@@ -28,9 +25,6 @@
     "allow-get-bridge-status",
     "allow-fetch-full-episodes",
     "allow-prefetch-series",
-    "allow-get-cloud-progress",
-    "allow-sync-cloud-progress",
-    "allow-resolve-episode-stream",
-    "allow-fetch-episode-danmaku"
+    "allow-resolve-episode-stream"
   ]
 }

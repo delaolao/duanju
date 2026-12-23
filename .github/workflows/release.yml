@@ -50,15 +50,18 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: "红果短剧桌面端 v__VERSION__"
-          releaseBody: "macOS (.dmg) 与 Windows (.exe / .msi) 双端安装包。"
+          releaseName: "duanju v__VERSION__"
+          releaseBody: "duanju v__VERSION__（GPL-3.0-only）。安装包：macOS .dmg/.app、Windows .exe/.msi。对应源码见本仓库同版本标签；许可证与第三方声明见仓库 LICENSE、NOTICE 与 THIRD_PARTY_NOTICES.md。"
           releaseDraft: true
           prerelease: false
-          assetNamePattern: "hongguo-desktop_[version]_[platform]_[arch].[ext]"
+          assetNamePattern: "duanju_[version]_[platform]_[arch].[ext]"
           args: ${{ matrix.args }}

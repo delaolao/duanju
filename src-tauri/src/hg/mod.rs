@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Native pure-Rust Hongguo full-episode playback engine (zero Node.js / zero FFmpeg).
 
-pub mod account;
 pub mod api;
-pub mod danmaku;
 pub mod device;
 pub mod mp4_decrypt;
 pub mod signature;
@@ -11,14 +9,11 @@ pub mod sm3;
 pub mod stream_server;
 pub mod v5;
 
-use account::{fetch_cloud_progress_list, upload_cloud_progress, CloudProgress};
 use api::{
     fetch_episode_list, fetch_play_url, is_valid_numeric_id, normalize_quality_id, PlayInfo,
     QualityOption, SeriesEpisodes,
 };
-use danmaku::{DanmakuManager, DanmakuResponse};
 use device::DeviceManager;
-use std::path::PathBuf;
 use mp4_decrypt::{
     decrypt_mp4_buffer, inspect_moov_prefix, MoovPrefixStatus, StreamingDecryptPlan,
 };
@@ -185,12 +180,12 @@ impl ProgressiveEpisode {
                 if let Some(ref arc) = guard.completed {
                     return Ok(arc[offset..=want_end].to_vec());
                 }
+                if let Some(ref err) = guard.error {
+                    return Err(err.clone());
+                }
                 if guard.ready_end > offset {
                     let avail_end = (guard.ready_end - 1).min(want_end);
                     return Ok(guard.buf[offset..=avail_end].to_vec());
-                }
-                if let Some(ref err) = guard.error {
-                    return Err(err.clone());
                 }
                 if guard.done {
                     return Ok(Vec::new());
@@ -224,6 +219,7 @@ impl ProgressiveEpisode {
             guard.error = Some(err);
             guard.done = true;
             guard.buf.clear();
+            guard.ready_end = 0;
         }
         drop(guard);
         self.notify.notify_waiters();
@@ -276,7 +272,6 @@ impl EpisodeStream {
 pub struct HgEngine {
     client: Client,
     devices: DeviceManager,
-    danmaku: DanmakuManager,
     token: String,
     port: OnceLock<u16>,
     init_error: OnceLock<String>,
@@ -288,12 +283,7 @@ pub struct HgEngine {
 }
 
 impl HgEngine {
-    #[allow(dead_code)]
     pub fn start() -> Arc<Self> {
-        Self::start_with_config_dir(None)
-    }
-
-    pub fn start_with_config_dir(config_dir: Option<PathBuf>) -> Arc<Self> {
         let mut token_bytes = [0u8; 24];
         rand::thread_rng().fill_bytes(&mut token_bytes);
         let token = hex::encode(token_bytes);
@@ -301,13 +291,26 @@ impl HgEngine {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.stop()
+                } else if api::is_allowed_outbound_url(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    eprintln!(
+                        "[Redirect] blocked untrusted target: {}://{}",
+                        attempt.url().scheme(),
+                        attempt.url().host_str().unwrap_or("<none>")
+                    );
+                    attempt.stop()
+                }
+            }))
             .build()
             .expect("failed to build reqwest client");
 
         let engine = Arc::new(Self {
             client,
             devices: DeviceManager::new(),
-            danmaku: DanmakuManager::new(config_dir),
             token,
             port: OnceLock::new(),
             init_error: OnceLock::new(),
@@ -370,15 +373,6 @@ impl HgEngine {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Err("本地原生流服务尚未就绪".to_string())
-    }
-
-    pub async fn fetch_danmaku(
-        &self,
-        series_id: &str,
-        vid: &str,
-        fresh: bool,
-    ) -> DanmakuResponse {
-        self.danmaku.fetch(series_id, vid, fresh).await
     }
 
     pub async fn fetch_episodes(&self, series_id: &str) -> Result<SeriesEpisodes, String> {
@@ -451,48 +445,6 @@ impl HgEngine {
             );
         }
         Ok(fetched)
-    }
-
-    pub async fn sync_cloud_progress(
-        &self,
-        cookie: &str,
-        series_id: &str,
-        vid: &str,
-        vid_index: u32,
-        current_sec: f64,
-        duration_sec: f64,
-        episode_count: u32,
-    ) -> Result<(), String> {
-        let sid = series_id.trim();
-        let epid = vid.trim();
-        if !is_valid_numeric_id(sid) || !is_valid_numeric_id(epid) {
-            return Err("无效的剧集或分集 ID".to_string());
-        }
-        upload_cloud_progress(
-            &self.client,
-            &self.devices,
-            cookie,
-            sid,
-            epid,
-            vid_index,
-            current_sec,
-            duration_sec,
-            episode_count,
-        )
-        .await
-    }
-
-    pub async fn get_cloud_progress(
-        &self,
-        cookie: &str,
-        series_id: &str,
-    ) -> Result<Option<CloudProgress>, String> {
-        let sid = series_id.trim();
-        if !is_valid_numeric_id(sid) {
-            return Ok(None);
-        }
-        let list = fetch_cloud_progress_list(&self.client, &self.devices, cookie).await?;
-        Ok(list.into_iter().find(|item| item.series_id == sid))
     }
 
     pub fn prefetch_series_bg(self: &Arc<Self>, series_id: String) {
@@ -625,14 +577,25 @@ impl HgEngine {
         }
 
         let tx = tx_opt.expect("leader has tx");
+        let mut rx = tx.subscribe();
         let variants = tier.variants.clone();
-        let result = self.start_streaming_or_fallback(&cache_key, &variants).await;
-        {
-            let mut map = self.in_flight_opens.lock().await;
-            map.remove(&cache_key);
-        }
-        let _ = tx.send(result.clone());
-        result
+        let engine = self.clone();
+        let leader_key = cache_key.clone();
+        // Run the leader as its own task. If this caller is cancelled while waiting,
+        // the task still finishes, removes the in-flight entry and wakes all followers.
+        tokio::spawn(async move {
+            let result = engine
+                .start_streaming_or_fallback(&leader_key, &variants)
+                .await;
+            {
+                let mut map = engine.in_flight_opens.lock().await;
+                map.remove(&leader_key);
+            }
+            let _ = tx.send(result);
+        });
+        rx.recv()
+            .await
+            .map_err(|_| "片源加载任务异常结束".to_string())?
     }
 
     pub async fn load_episode_buffer(
@@ -680,16 +643,7 @@ impl HgEngine {
 
         let status = first_resp.status();
         if status == reqwest::StatusCode::OK {
-            if let Some(len) = first_resp.content_length() {
-                if len as usize > MAX_SINGLE_MEDIA_BYTES {
-                    return Err("片源体积超过上限".to_string());
-                }
-            }
-            let raw = first_resp
-                .bytes()
-                .await
-                .map_err(|e| format!("读取片源数据失败: {e}"))?
-                .to_vec();
+            let raw = read_response_limited(first_resp, MAX_SINGLE_MEDIA_BYTES, "片源数据").await?;
             if raw.is_empty() {
                 return Err("媒体内容为空".to_string());
             }
@@ -722,11 +676,8 @@ impl HgEngine {
             return Err("片源体积超过上限".to_string());
         }
 
-        let mut prefix = first_resp
-            .bytes()
-            .await
-            .map_err(|e| format!("读取片源首块失败: {e}"))?
-            .to_vec();
+        let mut prefix =
+            read_response_limited(first_resp, MAX_SINGLE_MEDIA_BYTES, "片源首块").await?;
         if prefix.is_empty() {
             return Err("媒体内容为空".to_string());
         }
@@ -907,7 +858,7 @@ impl HgEngine {
                             while let Some(chunk) = pending.remove(&raw_cursor) {
                                 let chunk_len = chunk.len();
                                 let out_start = match &plan {
-                                    Some(p) => ((raw_cursor as i64) - p.delta) as usize,
+                                    Some(p) => raw_cursor - p.delta,
                                     None => raw_cursor,
                                 };
                                 let out_end = (out_start + chunk_len).min(ep.out_total);
@@ -978,6 +929,38 @@ impl HgEngine {
     }
 }
 
+async fn read_response_limited(
+    mut resp: reqwest::Response,
+    limit: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > limit as u64 {
+            return Err(format!("{label}超过 {limit} 字节上限"));
+        }
+    }
+    let initial_capacity = resp
+        .content_length()
+        .unwrap_or(0)
+        .min(limit as u64)
+        .min(1024 * 1024) as usize;
+    let mut data = Vec::with_capacity(initial_capacity);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取{label}失败: {e}"))?
+    {
+        let new_len = data
+            .len()
+            .checked_add(chunk.len())
+            .filter(|&len| len <= limit)
+            .ok_or_else(|| format!("{label}超过 {limit} 字节上限"))?;
+        let _ = new_len;
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
 async fn fetch_range_bytes(
     client: &Client,
     url: &str,
@@ -996,15 +979,12 @@ async fn fetch_range_bytes(
     if !resp.status().is_success() {
         return Err(format!("分片 HTTP {}", resp.status().as_u16()));
     }
-    let data = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取分片数据失败: {e}"))?;
     let expected = end - start + 1;
+    let data = read_response_limited(resp, expected, "分片数据").await?;
     if data.len() != expected {
         return Err(format!("分片长度不匹配: {} != {}", data.len(), expected));
     }
-    Ok(data.to_vec())
+    Ok(data)
 }
 
 fn parse_total_from_content_range(header: &str) -> Option<usize> {
@@ -1029,19 +1009,11 @@ async fn download_media_parallel(
 
     let status = first_resp.status();
     if status == reqwest::StatusCode::OK {
-        if let Some(len) = first_resp.content_length() {
-            if len as usize > MAX_SINGLE_MEDIA_BYTES {
-                return Err("片源体积超过上限".to_string());
-            }
-        }
-        let bytes = first_resp
-            .bytes()
-            .await
-            .map_err(|e| format!("读取片源数据失败: {e}"))?;
+        let bytes = read_response_limited(first_resp, MAX_SINGLE_MEDIA_BYTES, "片源数据").await?;
         if bytes.is_empty() {
             return Err("媒体内容为空".to_string());
         }
-        return Ok(bytes.to_vec());
+        return Ok(bytes);
     }
 
     if status != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -1059,13 +1031,10 @@ async fn download_media_parallel(
         return Err("片源体积超过上限".to_string());
     }
 
-    let first_bytes = first_resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取片源首块失败: {e}"))?;
+    let first_bytes = read_response_limited(first_resp, MAX_SINGLE_MEDIA_BYTES, "片源首块").await?;
     let first_len = first_bytes.len();
     if first_len >= total {
-        return Ok(first_bytes.to_vec());
+        return Ok(first_bytes);
     }
 
     let mut out = vec![0u8; total];
@@ -1101,15 +1070,12 @@ async fn download_media_parallel(
             if !resp.status().is_success() {
                 return Err(format!("分片 HTTP {}", resp.status().as_u16()));
             }
-            let data = resp
-                .bytes()
-                .await
-                .map_err(|e| format!("读取分片数据失败: {e}"))?;
             let expected = end - start + 1;
+            let data = read_response_limited(resp, expected, "分片数据").await?;
             if data.len() != expected {
                 return Err(format!("分片长度不匹配: {} != {}", data.len(), expected));
             }
-            Ok::<(usize, Vec<u8>), String>((start, data.to_vec()))
+            Ok::<(usize, Vec<u8>), String>((start, data))
         }));
     }
 
@@ -1143,7 +1109,6 @@ mod tests {
         let engine = Arc::new(HgEngine {
             client,
             devices: DeviceManager::new(),
-            danmaku: DanmakuManager::new(None),
             token,
             port: OnceLock::new(),
             init_error: OnceLock::new(),

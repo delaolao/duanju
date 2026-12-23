@@ -1,0 +1,31 @@
+duanju
+Copyright (C) 2026 delaolao
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 3 only (GPL-3.0-only).
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the LICENSE file for the full GNU GPL v3 text.
+
+Upstream and source attribution
+-------------------------------
+
+- duanju is a modified, rebranded and substantially reduced redistribution of
+  hongguo-desktop (https://github.com/xiaoyou-mete/hongguo-desktop).
+- The src-tauri/src/hg/ modules are ports/derivatives of hongguo-drama
+  (https://github.com/jackotom/hongguo-drama), licensed under GNU GPL v3.
+  Original copyright and SPDX notices are retained in those source files.
+- Modification year: 2026. Changes include removal of account/danmaku modules,
+  interface sanitization, security/bounds hardening, and rebranding as duanju.
+
+Trademarks and third-party content
+----------------------------------
+
+"红果短剧" and other third-party names or marks are used only to describe the
+compatibility target. They remain the property of their respective owners and
+are not licensed by the GPL. The original duanju icon and project code added
+in 0.2.0 are released under GPL-3.0-only to the extent copyrightable by the
+project contributors. Third-party video, images and text are not part of this
+source repository and are not licensed by it.

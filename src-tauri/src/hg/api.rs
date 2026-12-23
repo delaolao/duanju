@@ -45,7 +45,14 @@ const PLAY_EDGE_HOSTS: &[&str] = &[
     "api5-normal-lf.fqnovel.com",
 ];
 
-const ALLOWED_MEDIA_DOMAINS: &[&str] = &["qznovelvod.com", "fqnovelvod.com", "douyinvod.com"];
+const ALLOWED_MEDIA_DOMAINS: &[&str] = &[
+    "qznovelvod.com",
+    "fqnovelvod.com",
+    "douyinvod.com",
+    "bdcgslb.com",
+];
+const ALLOWED_API_DOMAINS: &[&str] = &["fqnovel.com", "snssdk.com", "douyin.com", "bytedance.com"];
+const MAX_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EpisodeItem {
@@ -119,6 +126,17 @@ impl PlayInfo {
         }
         let norm = normalize_quality_id(requested);
         if norm == "auto" {
+            // WebView2 on Windows does not guarantee HEVC playback without an
+            // OS codec extension. Prefer the best tier that offers H.264, while
+            // still allowing HEVC-only libraries to try their best tier.
+            #[cfg(target_os = "windows")]
+            if let Some(tier) = self
+                .tiers
+                .iter()
+                .find(|t| t.variants.iter().any(|v| v.codec == "h264"))
+            {
+                return Some(tier);
+            }
             return self.tiers.first();
         }
         if let Some(exact) = self.tiers.iter().find(|t| t.id == norm) {
@@ -152,11 +170,30 @@ impl PlayInfo {
                         existing.variants.push(v);
                     }
                 }
+                #[cfg(target_os = "windows")]
+                existing.promote_h264();
             } else {
                 self.tiers.push(tier);
             }
         }
         self.tiers.sort_by(|a, b| b.pixels.cmp(&a.pixels));
+    }
+
+}
+
+impl QualityTier {
+    #[cfg(target_os = "windows")]
+    fn promote_h264(&mut self) {
+        if self.primary.codec == "h264" {
+            return;
+        }
+        if let Some(pos) = self.variants.iter().position(|v| v.codec == "h264") {
+            let candidate = self.variants.remove(pos);
+            let previous = std::mem::replace(&mut self.primary, candidate);
+            if previous.codec != "h264" {
+                self.variants.insert(0, previous);
+            }
+        }
     }
 }
 
@@ -242,21 +279,31 @@ fn clean_url(value: &str) -> String {
         .replace("&amp;", "&")
 }
 
+fn host_matches(host: &str, domains: &[&str]) -> bool {
+    domains
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Final URL guard used for fallback API requests and every redirect target.
+pub(crate) fn is_allowed_outbound_url(url: &Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if !matches!(url.port(), None | Some(443)) {
+        return false;
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    host_matches(&host, ALLOWED_MEDIA_DOMAINS) || host_matches(&host, ALLOWED_API_DOMAINS)
+}
+
 fn checked_media_url(raw: &str) -> Result<String, String> {
     let parsed = Url::parse(raw).map_err(|_| "片源地址格式无效".to_string())?;
-    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+    if !is_allowed_outbound_url(&parsed) {
         return Err("片源协议不受支持".to_string());
     }
-    if let Some(port) = parsed.port() {
-        if port != 443 {
-            return Err("片源端口不受支持".to_string());
-        }
-    }
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let allowed = ALLOWED_MEDIA_DOMAINS
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
-    if !allowed {
+    if !host_matches(&host, ALLOWED_MEDIA_DOMAINS) {
         return Err(format!("片源域名不在允许列表: {host}"));
     }
     Ok(parsed.to_string())
@@ -396,10 +443,9 @@ async fn execute_json(client: &Client, req: SignedRequest, timeout_secs: u64) ->
     if !status.is_success() {
         return Err(format!("HTTP_{}", status.as_u16()));
     }
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取上游响应失败: {e}"))?;
+    let body =
+        super::read_response_limited(resp, MAX_JSON_RESPONSE_BYTES, "上游响应").await?;
+    let text = String::from_utf8(body).map_err(|_| "上游响应不是有效 UTF-8".to_string())?;
     if text.trim().is_empty() {
         return Err("EMPTY_RESPONSE".to_string());
     }
@@ -520,7 +566,7 @@ pub async fn fetch_episode_list(
         .get("series_title")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("红果短剧")
+        .unwrap_or("短剧")
         .to_string();
     let cover = vd
         .get("series_cover")
@@ -940,6 +986,10 @@ fn parse_play_model(info: &Value, inline: bool) -> Result<PlayInfo, String> {
         return Err("本集片源地址或密钥无法解析".to_string());
     }
     tiers.sort_by(|a, b| b.pixels.cmp(&a.pixels));
+    #[cfg(target_os = "windows")]
+    for tier in &mut tiers {
+        tier.promote_h264();
+    }
     Ok(PlayInfo { tiers })
 }
 
@@ -950,6 +1000,11 @@ async fn read_fallback_model(
     force_codec: Option<&str>,
 ) -> Result<Value, String> {
     let mut url = Url::parse(fallback_raw).map_err(|_| "fallback_api 地址无效".to_string())?;
+    if !is_allowed_outbound_url(&url) || url.host_str().is_none_or(|host| {
+        !host_matches(&host.to_ascii_lowercase(), ALLOWED_API_DOMAINS)
+    }) {
+        return Err("fallback_api 地址不在受信任域名列表".to_string());
+    }
     if let Some(c) = codec {
         let mut pairs: Vec<(String, String)> = url
             .query_pairs()
@@ -962,6 +1017,9 @@ async fn read_fallback_model(
         }
         url.query_pairs_mut().clear().extend_pairs(pairs);
     }
+    if !is_allowed_outbound_url(&url) {
+        return Err("fallback_api 地址在校验后发生变化".to_string());
+    }
 
     let resp = client
         .get(url.as_str())
@@ -973,10 +1031,9 @@ async fn read_fallback_model(
     if !resp.status().is_success() {
         return Err(format!("备用片源 HTTP {}", resp.status()));
     }
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取备用片源响应失败: {e}"))?;
+    let body =
+        super::read_response_limited(resp, MAX_JSON_RESPONSE_BYTES, "备用片源响应").await?;
+    let text = String::from_utf8(body).map_err(|_| "备用片源响应不是有效 UTF-8".to_string())?;
     let outer: Value =
         serde_json::from_str(&text).map_err(|e| format!("解析备用片源 JSON 失败: {e}"))?;
     outer
@@ -1140,5 +1197,70 @@ fn extract_video_model(json: &Value, vid: &str) -> Option<Value> {
         Some(raw_model.clone())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outbound_url_guard_only_allows_trusted_https_hosts() {
+        for ok in [
+            "https://reading.snssdk.com/novel/player",
+            "https://api5-normal-sinfonlineb.fqnovel.com/video",
+            "https://cdn.fqnovelvod.com/asset.mp4",
+            "https://cdn.qznovelvod.com/video.mp4",
+            "https://1aaa.example.bdcgslb.com/asset.mp4",
+        ] {
+            assert!(is_allowed_outbound_url(&Url::parse(ok).unwrap()), "should allow {ok}");
+        }
+        for bad in [
+            "http://reading.snssdk.com/novel/player",
+            "https://127.0.0.1/secret",
+            "https://localhost/secret",
+            "https://user@reading.snssdk.com/video",
+            "https://reading.snssdk.com:8443/video",
+            "https://evilfqnovel.com/video",
+            "https://fqnovel.com.evil.example/video",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_allowed_outbound_url(&Url::parse(bad).unwrap()), "should reject {bad}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_auto_prefers_best_tier_with_h264() {
+        let variant = |codec: &str, url: &str| MediaVariant {
+            url: url.to_string(),
+            content_key: None,
+            codec: codec.to_string(),
+            width: 720,
+            height: 1280,
+            user_agent: String::new(),
+        };
+        let hevc = variant("hevc", "https://cdn.qznovelvod.com/hevc.mp4");
+        let h264 = variant("h264", "https://cdn.qznovelvod.com/h264.mp4");
+        let info = PlayInfo {
+            tiers: vec![
+                QualityTier {
+                    id: "1080p".into(),
+                    label: "1080P".into(),
+                    pixels: 1080,
+                    primary: hevc.clone(),
+                    variants: vec![hevc],
+                },
+                QualityTier {
+                    id: "720p".into(),
+                    label: "720P".into(),
+                    pixels: 720,
+                    primary: h264.clone(),
+                    variants: vec![h264],
+                },
+            ],
+        };
+        assert_eq!(info.select_tier("auto").unwrap().id, "720p");
+        assert_eq!(info.select_tier("1080p").unwrap().id, "1080p");
     }
 }

@@ -1,13 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 delaolao
+
 (() => {
   if (window.__HONGGUO_DESKTOP_INJECTED__) return;
   window.__HONGGUO_DESKTOP_INJECTED__ = true;
 
   const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-  const PURIFY_KEY = "hg_desktop_purify_v1";
   const PREFERRED_DEF_KEY = "hg_desktop_preferred_def_v1";
   const HG_SESSION_DEF_KEY = "hg_pc_playback_definition_v1";
   const VALID_DEFS = new Set(["360p", "480p", "720p", "1080p"]);
   const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 3];
+  const IS_HONGGUO_HOST =
+    location.hostname === "hongguoduanju.com" ||
+    location.hostname.endsWith(".hongguoduanju.com");
 
   // 红果网页端仅用 sessionStorage 记忆画质且默认 720p；
   // 在页面脚本运行前将持久化偏好（默认 1080p，未登录时网页端会自动回退到 720p）写入 sessionStorage
@@ -44,7 +49,6 @@
     mini_mode: false,
     mini_landscape: false,
     mini_autohide: true,
-    purify: safeGetStorage(PURIFY_KEY) !== "0",
   };
 
   function invoke(cmd, args) {
@@ -66,16 +70,71 @@
         padding-left: 78px !important;
       }
 
-      /* 净化模式：隐藏下载 App 引导浮层、顶栏下载入口与悬浮二维码 */
-      html.hg-purify header [class*="pc-download-"],
+      /* 界面净化：仅保留观看相关入口，隐藏下载引导、登录注册、评论、收藏、点赞和官网 Logo */
+      html.hg-purify header a[class*="pc-brand-link-"],
       html.hg-purify header a[href="/download"],
+      html.hg-purify header a[href^="/download?"],
+      html.hg-purify header a[href="/?tab=home"],
+      html.hg-purify header a[href="/live"],
+      html.hg-purify header a[href^="/live/"],
+      html.hg-purify header a[href^="/live?"],
+      html.hg-purify header a[href="/"],
+      html.hg-purify header button[class*="pc-entry-"],
+      html.hg-purify [class*="pc-download"],
+      html.hg-purify footer,
+      html.hg-purify [class*="pc-tools-"] > button:not([class*="pc-"]),
+      html.hg-purify button[class*="pc-collection-"],
+      html.hg-purify [class*="pc-container-show-"],
       html.hg-purify [class*="pc-guide-box-"],
+      html.hg-purify [class*="pc-guideContent-"],
+      html.hg-purify [class*="pc-guideIllustration-"],
+      html.hg-purify [class*="pc-guideStage-"],
+      html.hg-purify [class*="pc-popover-"],
+      html.hg-purify [class*="pc-qr-"],
+      html.hg-purify [class*="pc-scan-"],
+      html.hg-purify [class*="pc-hero-download"],
+      html.hg-purify [class*="pc-hero-btn-download"],
       html.hg-purify #desktop-download-popover,
       html.hg-purify [aria-label="扫码下载红果短剧App"],
       html.hg-purify [aria-label="下载红果短剧App"],
-      html.hg-purify button[class*="pc-hero-download-"],
-      html.hg-purify button[class*="pc-hero-btn-download-"] {
+      html.hg-purify [aria-label="关闭下载弹窗"],
+      html.hg-purify [class*="pc-login-dialog"],
+      html.hg-purify [class*="pc-modal-"] [class*="pc-dialog-decoration"],
+      html.hg-purify nav[aria-label="视频互动"] button[aria-label="评论"],
+      html.hg-purify nav[aria-label="视频互动"] button[aria-label="收藏"],
+      html.hg-purify nav[aria-label="视频互动"] button[aria-label="点赞"],
+      html.hg-purify [class*="pc-commentScroll-"],
+      html.hg-purify [class*="pc-comment-vcGc5q"],
+      html.hg-purify [role="tablist"][aria-label="视频信息"] > [role="tab"]:not(:first-child),
+      html.hg-purify [class*="pc-feed-danmaku-"],
+      html.hg-purify [class*="pc-pip-danmaku"],
+      html.hg-purify [class*="pc-danmakuItemText"],
+      html.hg-purify xg-danmu,
+      html.hg-purify [class*="xgplayer-danmu"],
+      html.hg-purify h3[class*="pc-episodeHeading-"],
+      html.hg-purify [class*="pc-groupNavigation-"],
+      html.hg-purify [class*="pc-episodes-"],
+      html.hg-purify .hg-clean-hidden,
+      html.hg-rank-page section[class*="pc-hero"],
+      html.hg-rank-page nav[class*="pc-breadcrumb"] {
         display: none !important;
+      }
+      html.hg-rank-page main[class*="pc-main-"] {
+        margin-top: 64px !important;
+      }
+      /* 官网在 1239px 以下会收起桌面搜索框；保留完整搜索输入框并右对齐。 */
+      @media (min-width: 760px) and (max-width: 1239px) {
+        html.hg-purify header[class*="pc-container-"] {
+          display: flex !important;
+          align-items: center !important;
+        }
+        html.hg-purify header [class*="pc-actions-"] {
+          display: flex !important;
+          margin-left: auto !important;
+        }
+        html.hg-purify header a[class*="m-search-entry"] {
+          display: none !important;
+        }
       }
 
       /* 9:16 迷你小窗模式优化 */
@@ -469,254 +528,6 @@
         background: #000;
         outline: none;
       }
-      .hg-fp-danmaku {
-        position: absolute;
-        inset: 0;
-        z-index: 3;
-        pointer-events: none;
-        overflow: hidden;
-        contain: layout style;
-      }
-      html.hg-mini-mode .hg-fp-danmaku {
-        display: none;
-      }
-      .hg-fp-dm-item {
-        position: absolute;
-        top: 0;
-        left: 0;
-        white-space: nowrap;
-        line-height: 1.25;
-        font-family: "PingFang SC", "Microsoft YaHei", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-        font-weight: 600;
-        color: #fff;
-        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 1px 0 2px rgba(0, 0, 0, 0.85), -1px 0 2px rgba(0, 0, 0, 0.85);
-        will-change: transform;
-        user-select: none;
-      }
-      .hg-fp-danmaku.is-static .hg-fp-dm-item {
-        max-width: calc(100% - 24px);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        will-change: auto;
-      }
-      .hg-dm-emoji {
-        display: inline-block;
-        width: calc(16em / 14);
-        height: calc(16em / 14);
-        margin: 0 1px;
-        vertical-align: calc(-3em / 14);
-        line-height: calc(16 / 14);
-        text-align: center;
-        overflow: hidden;
-      }
-      .hg-dm-emoji img {
-        display: none;
-        width: 100%;
-        height: 100%;
-        vertical-align: top;
-      }
-      .hg-dm-emoji.loaded img {
-        display: block;
-      }
-      .hg-dm-emoji.loaded .hg-dm-emoji-fallback {
-        display: none;
-      }
-      .hg-fp-dm-wrap {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-      }
-      .hg-fp-dm-popover {
-        position: absolute;
-        bottom: calc(100% + 10px);
-        left: 0;
-        width: 288px;
-        max-height: min(440px, calc(100vh - 140px));
-        overflow-y: auto;
-        overflow-x: hidden;
-        overscroll-behavior: contain;
-        padding: 12px 14px;
-        border-radius: 12px;
-        background: rgba(20, 20, 26, 0.96);
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.6);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        display: none;
-        flex-direction: column;
-        gap: 9px;
-        z-index: 40;
-        color: #f3f4f6;
-        font-size: 12px !important;
-        line-height: 1.4 !important;
-        user-select: none;
-        box-sizing: border-box;
-      }
-      .hg-fp-dm-popover.open {
-        display: flex;
-      }
-      .hg-fp-dm-popover label,
-      .hg-fp-dm-popover span,
-      .hg-fp-dm-popover output,
-      .hg-fp-dm-popover select,
-      .hg-fp-dm-popover textarea,
-      .hg-fp-dm-popover button {
-        font-size: 12px !important;
-        line-height: 1.4 !important;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif !important;
-      }
-      .hg-fp-dm-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .hg-fp-dm-head strong {
-        font-size: 13px !important;
-        font-weight: 600;
-        color: #fff;
-      }
-      .hg-fp-dm-close {
-        appearance: none;
-        border: none;
-        background: rgba(255, 255, 255, 0.08);
-        color: #d1d5db;
-        width: 24px;
-        height: 24px;
-        border-radius: 999px;
-        cursor: pointer;
-        font-size: 12px !important;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .hg-fp-dm-close:hover {
-        background: rgba(255, 255, 255, 0.18);
-        color: #fff;
-      }
-      .hg-fp-dm-status-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 6px 9px;
-        border-radius: 8px;
-        background: rgba(255, 255, 255, 0.05);
-        color: #cbd5e1;
-      }
-      .hg-fp-dm-status-row span {
-        font-size: 11px !important;
-        line-height: 1.4 !important;
-        min-width: 0;
-        word-break: break-word;
-      }
-      .hg-fp-dm-status-row.is-error {
-        background: rgba(255, 59, 92, 0.14);
-        color: #fda4af;
-      }
-      .hg-fp-dm-retry-btn {
-        appearance: none;
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        background: rgba(255, 255, 255, 0.08);
-        color: #fff;
-        height: 22px;
-        padding: 0 8px;
-        border-radius: 6px;
-        font-size: 11px !important;
-        cursor: pointer;
-        flex: 0 0 auto;
-      }
-      .hg-fp-dm-retry-btn:hover {
-        background: rgba(255, 59, 92, 0.78);
-        border-color: rgba(255, 59, 92, 0.9);
-      }
-      .hg-fp-dm-section {
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
-        padding-top: 8px;
-        border-top: 1px solid rgba(255, 255, 255, 0.08);
-      }
-      .hg-fp-dm-range {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-      }
-      .hg-fp-dm-range-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        color: #e2e8f0;
-      }
-      .hg-fp-dm-range-head output {
-        color: #94a3b8;
-        font-variant-numeric: tabular-nums;
-      }
-      .hg-fp-dm-range input[type="range"] {
-        width: 100%;
-        height: 16px;
-        margin: 0;
-        accent-color: #ff3b5c;
-        cursor: pointer;
-      }
-      .hg-fp-dm-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        color: #e2e8f0;
-      }
-      .hg-fp-dm-row select {
-        min-width: 114px;
-        height: 26px;
-        padding: 2px 8px;
-        border-radius: 7px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(255, 255, 255, 0.08);
-        color: #f8fafc;
-        outline: none;
-        cursor: pointer;
-      }
-      .hg-fp-dm-row select option {
-        background: #18181f;
-        color: #f8fafc;
-      }
-      .hg-fp-dm-check {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        color: #e2e8f0;
-        cursor: pointer;
-      }
-      .hg-fp-dm-check input[type="checkbox"] {
-        width: 14px;
-        height: 14px;
-        accent-color: #ff3b5c;
-        cursor: pointer;
-      }
-      .hg-fp-dm-textarea {
-        width: 100%;
-        min-height: 48px;
-        resize: vertical;
-        padding: 6px 8px;
-        border-radius: 7px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(255, 255, 255, 0.06);
-        color: #f8fafc;
-        outline: none;
-        box-sizing: border-box;
-      }
-      .hg-fp-dm-textarea:focus {
-        border-color: rgba(255, 59, 92, 0.7);
-      }
-      .hg-fp-dm-actions {
-        display: flex;
-        justify-content: flex-end;
-        padding-top: 6px;
-        border-top: 1px solid rgba(255, 255, 255, 0.08);
-      }
       .hg-fp-status {
         position: absolute;
         inset: 0;
@@ -1060,8 +871,176 @@
     const root = document.documentElement;
     if (!root) return;
     root.classList.toggle("hg-macos", IS_MAC);
-    root.classList.toggle("hg-purify", desktopState.purify);
+    root.classList.toggle("hg-purify", IS_HONGGUO_HOST);
     root.classList.toggle("hg-mini-mode", desktopState.mini_mode);
+    root.classList.toggle("hg-rank-page", IS_HONGGUO_HOST && isRankPath());
+  }
+
+  function isRankPath(pathname = window.location.pathname) {
+    return pathname === "/rank" || pathname.startsWith("/rank/");
+  }
+
+  const CLEAN_UI_HIDDEN_CLASS = "hg-clean-hidden";
+  const CLEAN_HIDE_HEADER_TEXTS = new Set(["首页", "直播", "登录", "注册"]);
+  const CLEAN_SOCIAL_LABELS = new Set(["评论", "收藏", "点赞"]);
+  const CLEAN_INSTALL_PHRASES = [
+    "扫码安装",
+    "扫码下载安装「红果短剧App」",
+    "扫码下载安装，免费看全集短剧",
+    "下载 App 继续观看",
+    "下载红果短剧App",
+    "打开红果短剧 App，继续观看完整内容",
+  ];
+  let lastOfficialDanmakuClickAt = 0;
+  let lastCommentTabClickAt = 0;
+
+  function cleanOfficialUi() {
+    if (!IS_HONGGUO_HOST || !document.documentElement) return;
+    const now = Date.now();
+
+    const onRankPage = isRankPath();
+    document.documentElement.classList.toggle("hg-rank-page", IS_HONGGUO_HOST && onRankPage);
+
+    // 头部兜底：即使官网改了哈希类名，也按入口文本/链接隐藏首页、直播、登录、注册。
+    document.querySelectorAll("header a, header button").forEach((el) => {
+      const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+      const href = el.getAttribute("href") || "";
+      if (
+        CLEAN_HIDE_HEADER_TEXTS.has(text) ||
+        href === "/live" ||
+        href.startsWith("/live/") ||
+        href.startsWith("/live?")
+      ) {
+        el.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
+
+    // 榜单页：隐藏顶部整个榜单 banner（背景、标题、更新说明）及同区域的面包屑。
+    if (onRankPage) {
+      document
+        .querySelectorAll('section[class*="pc-hero"], nav[class*="pc-breadcrumb"]')
+        .forEach((el) => el.classList.add(CLEAN_UI_HIDDEN_CLASS));
+    }
+
+    // 官网右侧“选集”默认含 App 解锁限制，整块移除；观看全集改用内置播放器的 U 快捷键。
+    document.querySelectorAll("h3").forEach((heading) => {
+      if ((heading.textContent || "").trim() !== "选集") return;
+      heading.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      for (
+        let sibling = heading.nextElementSibling;
+        sibling && sibling.tagName !== "H3";
+        sibling = sibling.nextElementSibling
+      ) {
+        sibling.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
+
+    // 页面底部公司信息块：样式层立即隐藏 footer，同时收起仅用于包裹页脚的空白容器。
+    document.querySelectorAll("footer").forEach((footer) => {
+      footer.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      const wrapper = footer.parentElement;
+      if (
+        wrapper &&
+        wrapper !== document.body &&
+        wrapper !== document.documentElement &&
+        wrapper.children.length === 1
+      ) {
+        wrapper.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
+
+    // 官网播放器只保留基础观看；画质与倍速统一在 U 键内置全集播放器内调整。
+    document.querySelectorAll('[class*="pc-tools-"] > button').forEach((button) => {
+      if ((button.getAttribute("class") || "").trim()) return;
+      const text = (button.textContent || "").trim();
+      if (/^(?:\d{3,4}[pP]|倍速|原速|超清|高清|标清|原画|\d+(?:\.\d+)?[xX×])$/.test(text)) {
+        button.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
+
+    // 官网左下“查看更多/选集 · 全N集”入口只打开带解锁限制的官网选集，整块移除。
+    document.querySelectorAll("button").forEach((button) => {
+      const text = (button.textContent || "").replace(/\s+/g, " ").trim();
+      if (/^(?:查看更多|选集)\s*[·•]\s*全?\d+集$/.test(text)) {
+        button.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
+
+    // 视频互动栏：隐藏整个评论、收藏、点赞项（图标、数字和点击区域）。
+    document.querySelectorAll("button[aria-label]").forEach((button) => {
+      const label = button.getAttribute("aria-label") || "";
+      if (
+        CLEAN_SOCIAL_LABELS.has(label) &&
+        (button.closest('nav[aria-label="视频互动"]') || button.closest("[data-feed-social]"))
+      ) {
+        button.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
+
+    // 评论页签：若正停留在评论页，先切回“视频”，再隐藏评论页签与评论内容。
+    document.querySelectorAll('[role="tablist"][aria-label="视频信息"]').forEach((infoTabs) => {
+      const tabs = Array.from(infoTabs.querySelectorAll('[role="tab"]'));
+      const commentTab = tabs.find((tab) => (tab.textContent || "").trim() === "评论");
+      const videoTab = tabs.find((tab) => (tab.textContent || "").trim() === "视频");
+      if (commentTab) {
+        if (
+          commentTab.getAttribute("aria-selected") === "true" &&
+          videoTab &&
+          now - lastCommentTabClickAt > 800
+        ) {
+          lastCommentTabClickAt = now;
+          videoTab.click();
+        }
+        commentTab.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
+
+    // 官网推荐流弹幕：先切换到关闭状态，样式层同时隐藏开关、根容器与图层。
+    if (now - lastOfficialDanmakuClickAt > 1200) {
+      const activeSwitch = Array.from(
+        document.querySelectorAll('[class*="pc-feed-danmaku-switch-"]')
+      ).find((el) => el.getAttribute("aria-label") === "关闭弹幕");
+      if (activeSwitch) {
+        lastOfficialDanmakuClickAt = now;
+        activeSwitch.click();
+      }
+    }
+
+    // 扫码安装/下载 App 引导兜底：即使弹层换了类名或通过 Portal 挂载，也按短语隐藏整个浮层。
+    const promptCandidates = document.querySelectorAll(
+      '[role="dialog"], [aria-modal="true"], [aria-label="关闭下载弹窗"], [class*="pc-container-show-"], [class*="pc-desc-"], body > div:not(#root):not([id^="hg-"])'
+    );
+    promptCandidates.forEach((node) => {
+      if (node.id && node.id.startsWith("hg-")) return;
+      let target =
+        node.closest(
+          '[role="dialog"], [aria-modal="true"], [class*="pc-popover"], [class*="pc-guide"], [class*="pc-download"], [class*="pc-modal"]'
+        ) || null;
+      // 通用弹层可能没有 dialog 语义，外层只是全屏 fixed 容器；从文案或关闭按钮向上找。
+      if (!target) {
+        let p = node.parentElement;
+        while (p && p !== document.body && p.id !== "root") {
+          const s = getComputedStyle(p);
+          const z = Number.parseInt(s.zIndex, 10) || 0;
+          const r = p.getBoundingClientRect();
+          if (
+            s.position === "fixed" &&
+            z >= 100 &&
+            r.width >= innerWidth * 0.8 &&
+            r.height >= innerHeight * 0.8
+          ) {
+            target = p;
+          }
+          p = p.parentElement;
+        }
+      }
+      target = target || node;
+      const text = (target.innerText || target.textContent || "").replace(/\s+/g, " ").trim();
+      if (!text || !CLEAN_INSTALL_PHRASES.some((phrase) => text.includes(phrase))) return;
+      if (!target.id || !target.id.startsWith("hg-")) {
+        target.classList.add(CLEAN_UI_HIDDEN_CLASS);
+      }
+    });
   }
 
   let toastTimer = null;
@@ -1230,764 +1209,7 @@
   const FULLPLAY_QUALITY_KEY = "hg_desktop_fullplay_quality_v1";
   const AUDIO_MUTED_KEY = "hg_desktop_muted_v1";
   const AUDIO_VOLUME_KEY = "hg_desktop_volume_v1";
-  const DANMAKU_PREFS_KEY = "hg_desktop_danmaku_v1";
   const VALID_FULLPLAY_QUALITIES = new Set(["auto", "1080p", "720p", "540p", "480p", "360p"]);
-
-  // ---- 官方时间轴弹幕（含红果官方 PNG 表情）----
-  const DANMAKU_EMOJI_CDN =
-    "https://lf3-static.bytednsdoc.com/obj/eden-cn/ukj-slcvu-oadvyn/ljhwZthlaukjlkulzlp/share/emoji/8662";
-  const DEFAULT_DANMAKU_SETTINGS = Object.freeze({
-    enabled: true,
-    opacity: 85,
-    fontSize: 22,
-    speed: 1,
-    area: "half",
-    density: "normal",
-    motionMode: "scroll",
-    sensitiveFilter: true,
-    blockedWords: "",
-  });
-  const DANMAKU_BUILTIN_BLOCKED = [
-    "习近平", "習近平", "共产党", "共產黨", "中国共产党", "中共", "国民党", "國民黨", "民进党", "民進黨",
-    "毛泽东", "毛澤東", "邓小平", "鄧小平", "江泽民", "江澤民", "胡锦涛", "胡錦濤", "李克强", "李克強", "蔡英文", "赖清德", "賴清德",
-    "台独", "台獨", "港独", "港獨", "藏独", "藏獨", "疆独", "疆獨", "六四", "天安门事件", "天安門事件", "法轮功", "法輪功", "反共", "反华", "反華",
-    "文革", "文化大革命", "政治局", "颠覆政权", "顛覆政權", "操你妈", "操你媽", "傻逼", "傻屄",
-  ];
-  const DANMAKU_EMOJI = Object.freeze({
-    大笑: "😄", 捂脸: "🤦", 爱慕: "😍", 赞: "👍", 点赞: "👍", 笑哭: "😂", 笑: "😄",
-    狗头: "🐶", doge: "🐶", 666: "🙌", 灵光一闪: "💡", 灵机一动: "💡", 滑稽: "🤪",
-    看: "👀", 盯: "👀", what: "😲", 星星眼: "🤩", 打脸: "🤕", 思考: "🤔",
-    疑问: "❓", 什么: "❓", 憨笑: "😁", 呲牙: "😁", 奸笑: "😏", 坏笑: "😏",
-    酷拽: "😎", 酷: "😎", 得意: "😌", 偷笑: "🤭", 捂嘴笑: "🤭", 小鼓掌: "👏",
-    鼓掌: "👏", 比心: "🫰", 爱心: "❤️", 心: "❤️", 送心: "💗", 生气: "😠",
-    怒: "😠", 发怒: "😡", 咒骂: "🤬", 流泪: "😢", 哭: "😭", 泣不成声: "😭",
-    泪奔: "😭", 大哭: "😭", 快哭了: "🥹", 晕: "😵", 困: "😪", 睡: "😴",
-    衰: "😩", 绝望: "😩", 擦汗: "😓", 汗: "😓", 抠鼻: "😤", 抓狂: "😫",
-    震惊: "😱", 惊讶: "😮", ok: "👌", 耶: "✌️", 胜利: "✌️", 微笑: "🙂",
-    害羞: "😊", 抱抱: "🤗", 拥抱: "🤗", 抱拳: "🙏", 拜托: "🙏", 握手: "🤝",
-    白眼: "🙄", 翻白眼: "🙄", 鲜花: "🌹", 玫瑰: "🌹", 花: "🌸", 送花: "🌹",
-    加油: "💪", 强: "💪", 厉害: "👍", 无语: "😑", 叹气: "😮‍💨", 吃瓜: "🍉",
-    柠檬: "🍋", 尴尬: "😅", 暗中观察: "🕵️", 心碎: "💔", 伤心: "💔", 礼物: "🎁", 饱了: "😋",
-    可爱: "🥰", 可怜: "🥺", 委屈: "🥺", 没看够: "🥺", 爽: "😆", 开心: "😄",
-    亲亲: "😘", 飞吻: "😘", 色: "😍", 舔屏: "🤤", 吐血: "🤮", 再见: "👋",
-    拜拜: "👋", 鄙视: "😒", 难过: "😞", 撇嘴: "😕", 调皮: "😜", 做鬼脸: "😜",
-    吐舌: "😛", 皱眉: "😣", 恐惧: "😨", 惊呆: "😮", 探究: "🧐", 机智: "🤓",
-    顶帖: "🔝", 破涕为笑: "😂",
-    尬笑: "😅", 吐: "🤮", 敬礼: "🫡", 石化: "🗿", kiss: "💋", 懂了: "💡", 重拳出击: "👊",
-    你细品: "🧐", 赶稿中: "✍️", 注意: "⚠️", 码住: "📌", 学会了: "📚", 求爆更: "📣", 求关注: "🙏", 马上有福: "🐎",
-  });
-  const HONGGUO_EMOJI = Object.freeze({
-    微笑: 1, 偷笑: 2, 笑: 3, 什么: 4, 害羞: 5, 爱慕: 6, 飞吻: 7, 奸笑: 8, 尬笑: 9, 思考: 10,
-    撇嘴: 11, 做鬼脸: 12, 酷: 13, 翻白眼: 14, 惊呆: 15, 震惊: 16, 送心: 17, 委屈: 18, 快哭了: 19, 笑哭: 20,
-    哭: 21, 大笑: 22, 舔屏: 23, 怒: 24, 捂脸: 25, 吐: 26, 恐惧: 27, 抓狂: 28, 敬礼: 29, 石化: 30,
-    ok: 31, 赞: 32, 爱心: 33, 伤心: 34, kiss: 35, 懂了: 36, 探究: 37, 重拳出击: 38, 吃瓜: 39, 盯: 40,
-    你细品: 41, 赶稿中: 42, 注意: 43, 饱了: 44, 码住: 45, 学会了: 46, 顶帖: 47, 求爆更: 48, 求关注: 49, 爽: 50,
-    鼓掌: 51, 没看够: 52, 送花: 53,
-  });
-  const DM_EMIT_INTERVAL = Object.freeze({ sparse: 0.4, normal: 0.15, dense: 0.05 });
-  const DM_LANE_HEAD_GAP = 24;
-  const DM_MAX_EMIT_PER_FRAME = 4;
-  const DM_STALE_SECONDS = 5;
-  const DM_STATIC_READ_SECONDS = 6;
-  const dmLoadedEmojiIds = new Set();
-
-  function normalizeDanmakuSettings(raw) {
-    const num = (key, min, max) =>
-      typeof raw?.[key] === "number" && Number.isFinite(raw[key])
-        ? Math.max(min, Math.min(max, raw[key]))
-        : DEFAULT_DANMAKU_SETTINGS[key];
-    return {
-      enabled: typeof raw?.enabled === "boolean" ? raw.enabled : DEFAULT_DANMAKU_SETTINGS.enabled,
-      opacity: num("opacity", 20, 100),
-      fontSize: num("fontSize", 16, 32),
-      speed: num("speed", 0.5, 2),
-      area: ["quarter", "half", "full"].includes(raw?.area) ? raw.area : DEFAULT_DANMAKU_SETTINGS.area,
-      density: ["sparse", "normal", "dense"].includes(raw?.density) ? raw.density : DEFAULT_DANMAKU_SETTINGS.density,
-      motionMode: ["scroll", "system", "static"].includes(raw?.motionMode) ? raw.motionMode : DEFAULT_DANMAKU_SETTINGS.motionMode,
-      sensitiveFilter: raw?.sensitiveFilter !== false,
-      blockedWords: typeof raw?.blockedWords === "string" ? raw.blockedWords.slice(0, 10000) : "",
-    };
-  }
-
-  function readDanmakuSettings() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(DANMAKU_PREFS_KEY) || "null");
-      return normalizeDanmakuSettings(parsed || {});
-    } catch (_) {
-      return { ...DEFAULT_DANMAKU_SETTINGS };
-    }
-  }
-
-  function saveDanmakuSettings(settings) {
-    try {
-      localStorage.setItem(DANMAKU_PREFS_KEY, JSON.stringify(settings));
-    } catch (_) {}
-  }
-
-  function dmComparable(text) {
-    return String(text || "")
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/[\s\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "");
-  }
-
-  function dmIsBlocked(content, settings) {
-    const words = (settings.blockedWords || "")
-      .split(/[\n,，;；]+/)
-      .map(dmComparable)
-      .filter(Boolean);
-    if (settings.sensitiveFilter) words.push(...DANMAKU_BUILTIN_BLOCKED);
-    if (!words.length) return false;
-    const text = dmComparable(content);
-    return words.some((w) => text.includes(w));
-  }
-
-  function dmResolveReducedMotion(settings) {
-    if (settings.motionMode === "static") return true;
-    if (settings.motionMode === "system") {
-      return window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
-    }
-    return false;
-  }
-
-  function dmDisplayText(value, options) {
-    let removed = 0;
-    return String(value ?? "").replace(/\[([^\[\]\r\n]{1,16})\]/g, (token, code, index) => {
-      const name = code.toLowerCase();
-      if (!Object.prototype.hasOwnProperty.call(DANMAKU_EMOJI, name)) return token;
-      const emoji = DANMAKU_EMOJI[name];
-      const id = HONGGUO_EMOJI[name];
-      if (id && options?.images) options.images.push({ offset: index - removed, id, emoji });
-      removed += token.length - emoji.length;
-      return emoji;
-    });
-  }
-
-  function dmGroupItems(items) {
-    const groups = [];
-    const latest = new Map();
-    for (const item of items) {
-      const content = item.text;
-      const prev = latest.get(content);
-      if (prev && (!Number.isFinite(item.time) || item.time - prev.time <= 5)) {
-        prev.count += 1;
-      } else {
-        const group = { ...item, count: 1 };
-        groups.push(group);
-        latest.set(content, group);
-      }
-    }
-    return groups;
-  }
-
-  function dmBuildLine(content, count, fontSize) {
-    const raw = String(content ?? "");
-    const line = raw.includes("[") ? { images: [] } : {};
-    const display = dmDisplayText(raw, line);
-    const chars = Array.from(display);
-    const baseText = chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : display;
-    line.text = count > 1 ? `${baseText} × ${count}` : baseText;
-    if (line.images) {
-      line.images = line.images.filter(({ emoji, offset }) => line.text.startsWith(emoji, offset));
-    }
-    let width = (Array.from(line.text).length + 1) * fontSize;
-    for (const { emoji } of line.images || []) {
-      width += (16 / 14 - Array.from(emoji).length) * fontSize + 2;
-    }
-    line.width = width;
-    return line;
-  }
-
-  function dmLayout(height, settings, reducedMotion) {
-    const top = 12;
-    const bottomInset = 14;
-    const lineHeight = settings.fontSize + 12;
-    const ratio = { quarter: 0.25, half: 0.5, full: 1 }[settings.area] ?? 0.5;
-    const bottom = Math.min(height - bottomInset, height * ratio);
-    return {
-      top,
-      lineHeight,
-      lanes: reducedMotion ? 1 : Math.max(1, Math.floor((bottom - top) / lineHeight)),
-    };
-  }
-
-  function dmLowerBoundTime(list, currentTime) {
-    let low = 0;
-    let high = list.length;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (list[mid].time < currentTime) low = mid + 1;
-      else high = mid;
-    }
-    return low;
-  }
-
-  function dmIsSeek(lastTime, currentTime, elapsed) {
-    if (lastTime === undefined) return true;
-    const jump = currentTime - lastTime;
-    if (jump < 0) return true;
-    return jump > elapsed * 3 + 1;
-  }
-
-  function dmCreateNode(item) {
-    const el = document.createElement("span");
-    el.className = "hg-fp-dm-item";
-    if (item.color && item.color !== "#FFFFFF") {
-      el.style.color = item.color;
-    }
-    el.style.transform = `translate3d(${item.x}px, ${item.y}px, 0)`;
-    const images = item.images;
-    if (!images || !images.length) {
-      el.textContent = item.text;
-      return el;
-    }
-    let start = 0;
-    for (const { offset, id, emoji } of images) {
-      if (offset > start) {
-        el.appendChild(document.createTextNode(item.text.slice(start, offset)));
-      }
-      const wrap = document.createElement("span");
-      wrap.className = "hg-dm-emoji" + (dmLoadedEmojiIds.has(id) ? " loaded" : "");
-      const fallback = document.createElement("span");
-      fallback.className = "hg-dm-emoji-fallback";
-      fallback.textContent = emoji;
-      const img = document.createElement("img");
-      img.src = `${DANMAKU_EMOJI_CDN}/emoji_dr_${id}.png`;
-      img.alt = emoji;
-      img.referrerPolicy = "no-referrer";
-      img.addEventListener("load", () => {
-        dmLoadedEmojiIds.add(id);
-        wrap.classList.add("loaded");
-      }, { once: true });
-      img.addEventListener("error", () => {
-        wrap.classList.remove("loaded");
-      }, { once: true });
-      wrap.appendChild(fallback);
-      wrap.appendChild(img);
-      el.appendChild(wrap);
-      start = offset + emoji.length;
-    }
-    if (start < item.text.length) {
-      el.appendChild(document.createTextNode(item.text.slice(start)));
-    }
-    return el;
-  }
-
-  const danmakuState = {
-    settings: readDanmakuSettings(),
-    popoverOpen: false,
-    seriesId: "",
-    vid: "",
-    rawItems: [],
-    grouped: [],
-    loaded: false,
-    loading: false,
-    error: "",
-    notice: "",
-    partial: false,
-    truncated: false,
-    fetchSeq: 0,
-    anim: {
-      items: [],
-      nextId: 0,
-      cursor: 0,
-      cooldown: 0,
-      lastTime: undefined,
-      replayQueue: [],
-    },
-    nodes: new Map(),
-    rafId: 0,
-    lastFrame: undefined,
-    width: 0,
-    height: 0,
-    resizeObserver: null,
-  };
-
-  function dmClearActiveNodes() {
-    danmakuState.anim.items = [];
-    danmakuState.anim.replayQueue = [];
-    danmakuState.anim.lastTime = undefined;
-    danmakuState.anim.cooldown = 0;
-    danmakuState.nodes.forEach((node) => {
-      try { node.remove(); } catch (_) {}
-    });
-    danmakuState.nodes.clear();
-  }
-
-  function dmStopLoop() {
-    if (danmakuState.rafId) {
-      cancelAnimationFrame(danmakuState.rafId);
-      danmakuState.rafId = 0;
-    }
-    danmakuState.lastFrame = undefined;
-  }
-
-  function dmResetEpisode(seriesId = "", vid = "") {
-    dmStopLoop();
-    dmClearActiveNodes();
-    danmakuState.fetchSeq += 1;
-    danmakuState.seriesId = String(seriesId || "");
-    danmakuState.vid = String(vid || "");
-    danmakuState.rawItems = [];
-    danmakuState.grouped = [];
-    danmakuState.loaded = false;
-    danmakuState.loading = false;
-    danmakuState.error = "";
-    danmakuState.notice = "";
-    danmakuState.partial = false;
-    danmakuState.truncated = false;
-    syncDanmakuUi();
-  }
-
-  function dmStatusText() {
-    if (!danmakuState.settings.enabled) return "弹幕已关闭（按 D 开启）";
-    if (!danmakuState.seriesId || !danmakuState.vid) return "播放剧集后自动载入弹幕";
-    if (danmakuState.error) return danmakuState.error;
-    if (danmakuState.loading) return "正在加载时间轴弹幕…";
-    if (!danmakuState.loaded) return "准备加载弹幕…";
-    const count = danmakuState.rawItems.length;
-    if (!count) return danmakuState.notice || "本集暂无弹幕";
-    return `已载入 ${count} 条弹幕${danmakuState.notice ? `（${danmakuState.notice}）` : ""}`;
-  }
-
-  function syncDanmakuLayerStyle() {
-    const layer = document.getElementById("hg-fp-danmaku");
-    if (!layer) return;
-    const s = danmakuState.settings;
-    const reduced = dmResolveReducedMotion(s);
-    layer.style.opacity = String(s.opacity / 100);
-    layer.style.fontSize = `${s.fontSize}px`;
-    layer.style.display = s.enabled ? "" : "none";
-    layer.classList.toggle("is-static", reduced);
-  }
-
-  function syncDanmakuUi() {
-    syncDanmakuLayerStyle();
-    const toggleBtn = document.getElementById("hg-fp-dm-toggle");
-    if (toggleBtn) {
-      toggleBtn.classList.toggle("is-on", !!danmakuState.settings.enabled);
-      toggleBtn.textContent = danmakuState.settings.enabled ? "弹幕 开" : "弹幕 关";
-    }
-    const statusRow = document.getElementById("hg-fp-dm-status-row");
-    const statusText = document.getElementById("hg-fp-dm-status");
-    const retryBtn = document.getElementById("hg-fp-dm-retry");
-    if (statusText) statusText.textContent = dmStatusText();
-    if (statusRow) statusRow.classList.toggle("is-error", !!danmakuState.error);
-    if (retryBtn) {
-      const canRetry = !!danmakuState.seriesId && !!danmakuState.vid && !danmakuState.loading;
-      retryBtn.style.display = canRetry ? "inline-flex" : "none";
-      retryBtn.textContent = danmakuState.error ? "重试" : "刷新";
-    }
-    const s = danmakuState.settings;
-    const setVal = (id, val) => {
-      const el = document.getElementById(id);
-      if (el && el.value !== String(val)) el.value = String(val);
-    };
-    const setOut = (id, text) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = text;
-    };
-    setVal("hg-dm-opacity", s.opacity);
-    setOut("hg-dm-opacity-val", `${s.opacity}%`);
-    setVal("hg-dm-fontsize", s.fontSize);
-    setOut("hg-dm-fontsize-val", `${s.fontSize}px`);
-    setVal("hg-dm-speed", s.speed);
-    setOut("hg-dm-speed-val", `${s.speed}×`);
-    setVal("hg-dm-area", s.area);
-    setVal("hg-dm-density", s.density);
-    setVal("hg-dm-motion", s.motionMode);
-    const sens = document.getElementById("hg-dm-sensitive");
-    if (sens) sens.checked = !!s.sensitiveFilter;
-    const blocked = document.getElementById("hg-dm-blocked");
-    if (blocked && document.activeElement !== blocked && blocked.value !== s.blockedWords) {
-      blocked.value = s.blockedWords;
-    }
-  }
-
-  function toggleDanmakuPopover(force) {
-    const pop = document.getElementById("hg-fp-dm-popover");
-    if (!pop) return;
-    danmakuState.popoverOpen = typeof force === "boolean" ? force : !danmakuState.popoverOpen;
-    if (danmakuState.popoverOpen) {
-      toggleQualityMenu(false);
-      syncDanmakuUi();
-    }
-    pop.classList.toggle("open", danmakuState.popoverOpen);
-  }
-
-  function updateDanmakuSettings(patch, { relayout = false, filterActive = false } = {}) {
-    const prev = danmakuState.settings;
-    const next = normalizeDanmakuSettings({ ...prev, ...patch });
-    danmakuState.settings = next;
-    saveDanmakuSettings(next);
-
-    if (!next.enabled) {
-      dmStopLoop();
-      dmClearActiveNodes();
-    } else if (relayout) {
-      dmClearActiveNodes();
-    } else if (filterActive) {
-      const kept = [];
-      for (const item of danmakuState.anim.items) {
-        if (dmIsBlocked(item.content, next)) {
-          const node = danmakuState.nodes.get(item.id);
-          if (node) {
-            try { node.remove(); } catch (_) {}
-            danmakuState.nodes.delete(item.id);
-          }
-        } else {
-          kept.push(item);
-        }
-      }
-      danmakuState.anim.items = kept;
-    }
-
-    syncDanmakuUi();
-
-    if (next.enabled && fullPlayer.open && !desktopState.mini_mode) {
-      const ep = fullPlayer.episodes[fullPlayer.currentIndex];
-      if (ep && fullPlayer.seriesId) {
-        if (
-          danmakuState.seriesId !== String(fullPlayer.seriesId) ||
-          danmakuState.vid !== String(ep.vid) ||
-          (!danmakuState.loaded && !danmakuState.loading)
-        ) {
-          loadEpisodeDanmaku(fullPlayer.seriesId, ep.vid, false);
-        } else {
-          dmStartLoop();
-        }
-      }
-    }
-  }
-
-  function toggleDanmakuEnabled(silent = false) {
-    const nextEnabled = !danmakuState.settings.enabled;
-    updateDanmakuSettings({ enabled: nextEnabled });
-    if (!silent) {
-      showToast(nextEnabled ? "💬 已开启弹幕" : "已关闭弹幕");
-    }
-  }
-
-  async function loadEpisodeDanmaku(seriesId, vid, fresh = false) {
-    const sid = String(seriesId || "").trim();
-    const eid = String(vid || "").trim();
-    if (!sid || !eid) return;
-
-    const seq = ++danmakuState.fetchSeq;
-    danmakuState.seriesId = sid;
-    danmakuState.vid = eid;
-    danmakuState.loading = true;
-    if (fresh) {
-      danmakuState.error = "";
-      danmakuState.notice = "";
-      danmakuState.loaded = false;
-      dmClearActiveNodes();
-    }
-    syncDanmakuUi();
-
-    try {
-      const data = await invoke("fetch_episode_danmaku", {
-        seriesId: sid,
-        vid: eid,
-        fresh: !!fresh,
-      });
-      if (seq !== danmakuState.fetchSeq || !fullPlayer.open) return;
-      if (!data || typeof data !== "object") {
-        danmakuState.loaded = true;
-        danmakuState.error = "弹幕接口不可用，可稍后重试";
-        return;
-      }
-      const incoming = Array.isArray(data.items) ? data.items : [];
-      const seen = new Set();
-      const cleaned = [];
-      for (const item of incoming) {
-        if (!item || typeof item.text !== "string" || !Number.isFinite(item.time)) continue;
-        const key = `${item.time.toFixed(3)}|${item.text}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        cleaned.push({
-          time: item.time,
-          text: item.text,
-          color: typeof item.color === "string" && item.color ? item.color : "#FFFFFF",
-          mode: typeof item.mode === "string" ? item.mode : "scroll",
-        });
-      }
-      cleaned.sort((a, b) => a.time - b.time);
-      danmakuState.rawItems = cleaned;
-      danmakuState.grouped = dmGroupItems(cleaned);
-      danmakuState.loaded = true;
-      danmakuState.truncated = data.truncated === true;
-      danmakuState.partial = data.partial === true;
-      danmakuState.notice =
-        (typeof data.notice === "string" ? data.notice : "") ||
-        (danmakuState.partial
-          ? "仅取得部分弹幕，可重试加载"
-          : danmakuState.truncated
-            ? "已达到本次读取限制，仅展示部分弹幕"
-            : "");
-      danmakuState.error =
-        data.success === false
-          ? typeof data.error === "string" && data.error
-            ? data.error
-            : "弹幕加载失败"
-          : "";
-      danmakuState.anim.lastTime = undefined;
-      if (danmakuState.error && !danmakuState.rawItems.length && danmakuState.settings.enabled) {
-        showToast(`💬 ${danmakuState.error}`);
-      }
-      if (danmakuState.settings.enabled && !desktopState.mini_mode) {
-        dmStartLoop();
-      }
-    } catch (err) {
-      if (seq !== danmakuState.fetchSeq || !fullPlayer.open) return;
-      danmakuState.loaded = true;
-      danmakuState.error = `弹幕加载失败（${err?.message || err || "IPC 异常"}）`;
-      if (danmakuState.settings.enabled) {
-        showToast(`💬 ${danmakuState.error}`);
-      }
-    } finally {
-      if (seq === danmakuState.fetchSeq) {
-        danmakuState.loading = false;
-        syncDanmakuUi();
-      }
-    }
-  }
-
-  function dmCanAnimate(video) {
-    return (
-      fullPlayer.open &&
-      !desktopState.mini_mode &&
-      danmakuState.settings.enabled &&
-      !document.hidden &&
-      video &&
-      !video.paused &&
-      !video.ended
-    );
-  }
-
-  function dmTakeReplay(state, width, height, settings, reducedMotion, pending, currentTime) {
-    if (reducedMotion) return null;
-    const { lanes } = dmLayout(height, settings, reducedMotion);
-    const target = { sparse: 1, normal: 3, dense: Math.max(6, lanes * 2) }[settings.density] ?? 3;
-    if (state.items.length + pending >= target) return null;
-    const idx = state.replayQueue.findIndex(
-      (item) =>
-        (!item.entry || item.entry.time <= currentTime) &&
-        !dmIsBlocked(item.content, settings) &&
-        !state.items.some((active) => active.content === item.content)
-    );
-    return idx < 0 ? null : state.replayQueue.splice(idx, 1)[0];
-  }
-
-  function dmTick(now) {
-    danmakuState.rafId = 0;
-    const video = document.getElementById("hg-native-video");
-    const layer = document.getElementById("hg-fp-danmaku");
-    if (!layer || !dmCanAnimate(video)) {
-      danmakuState.lastFrame = undefined;
-      return;
-    }
-
-    let width = danmakuState.width;
-    let height = danmakuState.height;
-    if (!(width >= 40) || !(height >= 60)) {
-      width = layer.clientWidth;
-      height = layer.clientHeight;
-      if (width >= 40 && height >= 60) {
-        danmakuState.width = width;
-        danmakuState.height = height;
-      }
-    }
-    if (width < 40 || height < 60) {
-      danmakuState.lastFrame = now;
-      danmakuState.rafId = requestAnimationFrame(dmTick);
-      return;
-    }
-
-    const rate = Number.isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1;
-    const rawElapsed = danmakuState.lastFrame === undefined ? 0 : Math.max(0, (now - danmakuState.lastFrame) / 1000) * rate;
-    danmakuState.lastFrame = now;
-    const delta = Math.min(rawElapsed, 0.25);
-
-    const state = danmakuState.anim;
-    const settings = danmakuState.settings;
-    const reducedMotion = dmResolveReducedMotion(settings);
-    const list = danmakuState.grouped;
-    const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-    const emitting = !video.seeking && video.readyState >= 2;
-
-    if (emitting && dmIsSeek(state.lastTime, currentTime, rawElapsed)) {
-      state.cursor = dmLowerBoundTime(list, currentTime);
-      state.cooldown = 0;
-      if (!reducedMotion && !state.items.length && !state.replayQueue.length) {
-        for (let i = state.cursor - 1; i >= 0 && state.replayQueue.length < 6; i -= 1) {
-          const entry = list[i];
-          if (!dmIsBlocked(entry.text, settings) && !state.replayQueue.some((r) => r.content === entry.text)) {
-            state.replayQueue.push({ entry, content: entry.text });
-          }
-        }
-      }
-    }
-    if (emitting) state.lastTime = currentTime;
-
-    // Advance and retire existing items
-    const kept = [];
-    for (const item of state.items) {
-      item.age += delta;
-      if (!reducedMotion) item.x -= 85 * settings.speed * delta;
-      const alive = reducedMotion ? item.age < DM_STATIC_READ_SECONDS : item.x + item.width > 0;
-      if (alive) {
-        kept.push(item);
-        const node = danmakuState.nodes.get(item.id);
-        if (node) node.style.transform = `translate3d(${item.x}px, ${item.y}px, 0)`;
-      } else {
-        const node = danmakuState.nodes.get(item.id);
-        if (node) {
-          try { node.remove(); } catch (_) {}
-          danmakuState.nodes.delete(item.id);
-        }
-        if (!reducedMotion && !state.replayQueue.some((old) => old.content === item.content)) {
-          state.replayQueue.push(item);
-        }
-      }
-    }
-    state.items = kept;
-    state.cooldown = Math.max(0, state.cooldown - delta);
-
-    const { top, lineHeight, lanes } = dmLayout(height, settings, reducedMotion);
-    const laneFree = (laneIdx) => {
-      let rightmost = null;
-      for (const item of state.items) {
-        if (item.lane !== laneIdx) continue;
-        if (!rightmost || item.x > rightmost.x) rightmost = item;
-      }
-      if (!rightmost) return true;
-      return rightmost.x + rightmost.width + DM_LANE_HEAD_GAP <= width;
-    };
-
-    let emitted = 0;
-    const staleAfter = reducedMotion ? DM_STATIC_READ_SECONDS : DM_STALE_SECONDS;
-    while (emitting && emitted < DM_MAX_EMIT_PER_FRAME) {
-      let entry = list[state.cursor];
-      const timed = !!(entry && entry.time <= currentTime);
-      const stale = timed && currentTime - entry.time > staleAfter;
-      const blocked = timed && dmIsBlocked(entry.text, settings);
-      const visible =
-        timed &&
-        state.items.some(
-          (item) =>
-            item.entry === entry ||
-            (entry.count && item.content === entry.text && item.entry?.time === entry.time)
-        );
-      if (blocked || stale || visible) {
-        state.cursor += 1;
-        continue;
-      }
-      if (state.cooldown > 0) break;
-
-      let chosenLane = -1;
-      for (let i = 0; i < lanes; i += 1) {
-        if (laneFree(i)) {
-          chosenLane = i;
-          break;
-        }
-      }
-      if (chosenLane < 0) break;
-
-      if (!timed) {
-        if (!(delta > 0) || !list.length) break;
-        const pending = Math.max(0, dmLowerBoundTime(list, currentTime + 2) - state.cursor);
-        const replayed = dmTakeReplay(state, width, height, settings, reducedMotion, pending, currentTime);
-        if (!replayed || !replayed.entry) break;
-        entry = list.find((it) => it.time === replayed.entry.time && it.text === replayed.entry.text) || replayed.entry;
-      }
-
-      const line = dmBuildLine(entry.text, entry.count || 1, settings.fontSize);
-      const item = {
-        id: state.nextId++,
-        ...line,
-        content: entry.text,
-        entry,
-        color: entry.color || "#FFFFFF",
-        mode: entry.mode || "scroll",
-        lane: chosenLane,
-        x: reducedMotion ? 12 : width,
-        y: top + chosenLane * lineHeight,
-        age: 0,
-      };
-      state.items.push(item);
-      const node = dmCreateNode(item);
-      danmakuState.nodes.set(item.id, node);
-      layer.appendChild(node);
-
-      state.cooldown = reducedMotion
-        ? DM_STATIC_READ_SECONDS
-        : (DM_EMIT_INTERVAL[settings.density] ?? DM_EMIT_INTERVAL.normal);
-      if (timed) state.cursor += 1;
-      emitted += 1;
-    }
-
-    if (emitting || state.items.length) {
-      danmakuState.rafId = requestAnimationFrame(dmTick);
-    }
-  }
-
-  function dmStartLoop() {
-    const video = document.getElementById("hg-native-video");
-    if (!danmakuState.rafId && dmCanAnimate(video)) {
-      danmakuState.rafId = requestAnimationFrame(dmTick);
-    }
-  }
-
-  function dmResizeLayer(nextWidth, nextHeight) {
-    if (nextWidth < 40 || nextHeight < 60) return;
-    const prevWidth = danmakuState.width;
-    const prevHeight = danmakuState.height;
-    danmakuState.width = nextWidth;
-    danmakuState.height = nextHeight;
-    if (!prevWidth || !prevHeight || (prevWidth === nextWidth && prevHeight === nextHeight)) return;
-
-    const settings = danmakuState.settings;
-    const reducedMotion = dmResolveReducedMotion(settings);
-    const { top, lineHeight, lanes } = dmLayout(nextHeight, settings, reducedMotion);
-    const placed = [];
-    for (const item of danmakuState.anim.items) {
-      const x = reducedMotion
-        ? 12
-        : nextWidth - ((prevWidth - item.x) / (prevWidth + item.width)) * (nextWidth + item.width);
-      let chosenLane = -1;
-      for (let off = 0; off < lanes; off += 1) {
-        const idx = (item.lane + off) % lanes;
-        const collides = placed.some(
-          (other) => other.lane === idx && x < other.x + other.width + 24 && x + item.width + 24 > other.x
-        );
-        if (!collides) {
-          chosenLane = idx;
-          break;
-        }
-      }
-      if (chosenLane < 0) {
-        const node = danmakuState.nodes.get(item.id);
-        if (node) {
-          try { node.remove(); } catch (_) {}
-          danmakuState.nodes.delete(item.id);
-        }
-        continue;
-      }
-      item.x = x;
-      item.lane = chosenLane;
-      item.y = top + chosenLane * lineHeight;
-      const node = danmakuState.nodes.get(item.id);
-      if (node) node.style.transform = `translate3d(${item.x}px, ${item.y}px, 0)`;
-      placed.push(item);
-    }
-    danmakuState.anim.items = placed;
-  }
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) dmStopLoop();
-    else dmStartLoop();
-  });
   const savedFpQuality = (safeGetStorage(FULLPLAY_QUALITY_KEY, "auto") || "auto").toLowerCase();
   function readSavedMuted() {
     const raw = safeGetStorage(AUDIO_MUTED_KEY, null);
@@ -2076,7 +1298,6 @@
   }
 
   function pauseForMini() {
-    dmStopLoop();
     document.querySelectorAll("video").forEach((v) => {
       try {
         v.pause();
@@ -2096,7 +1317,7 @@
       }
       session = {
         series_id: String(fullPlayer.seriesId),
-        series_title: fullPlayer.seriesTitle || "红果短剧",
+          series_title: fullPlayer.seriesTitle || "短剧",
         episodes: fullPlayer.episodes,
         current_index: fullPlayer.currentIndex,
         current_time: curTime,
@@ -2186,10 +1407,6 @@
       resumeTime,
       autoPlay: true,
     });
-  }
-
-  function reportCloudProgress(_force = false) {
-    // Cloud progress sync temporarily disabled.
   }
 
   function readProgressMap() {
@@ -2602,7 +1819,6 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
           <video id="hg-native-video" playsinline autoplay muted disablepictureinpicture></video>
-          <div id="hg-fp-danmaku" class="hg-fp-danmaku" aria-hidden="true"></div>
           <div id="hg-fp-mini-placeholder">
             <div class="hg-mini-ph-icon">
               <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor" fill-opacity="0.2"/></svg>
@@ -2661,70 +1877,6 @@
               </div>
             </div>
             <button class="hg-fp-btn" id="hg-fp-autonext" type="button" title="播完自动切下一集">连播</button>
-            <div class="hg-fp-dm-wrap" id="hg-fp-dm-wrap">
-              <button class="hg-fp-btn" id="hg-fp-dm-toggle" type="button" title="开启 / 关闭弹幕 (D)">弹幕 开</button>
-              <button class="hg-fp-btn hg-fp-icon-btn" id="hg-fp-dm-settings-btn" type="button" title="弹幕设置">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-              </button>
-              <div class="hg-fp-dm-popover" id="hg-fp-dm-popover" role="dialog" aria-label="弹幕设置">
-                <div class="hg-fp-dm-head">
-                  <strong>时间轴弹幕</strong>
-                  <button class="hg-fp-dm-close" id="hg-fp-dm-close" type="button" aria-label="关闭弹幕设置">✕</button>
-                </div>
-                <div class="hg-fp-dm-status-row" id="hg-fp-dm-status-row">
-                  <span id="hg-fp-dm-status">准备加载弹幕…</span>
-                  <button class="hg-fp-dm-retry-btn" id="hg-fp-dm-retry" type="button" style="display:none">刷新</button>
-                </div>
-                <div class="hg-fp-dm-section">
-                  <label class="hg-fp-dm-range">
-                    <span class="hg-fp-dm-range-head"><span>不透明度</span><output id="hg-dm-opacity-val">85%</output></span>
-                    <input id="hg-dm-opacity" type="range" min="20" max="100" step="5" value="85" />
-                  </label>
-                  <label class="hg-fp-dm-range">
-                    <span class="hg-fp-dm-range-head"><span>字号</span><output id="hg-dm-fontsize-val">22px</output></span>
-                    <input id="hg-dm-fontsize" type="range" min="16" max="32" step="2" value="22" />
-                  </label>
-                  <label class="hg-fp-dm-range">
-                    <span class="hg-fp-dm-range-head"><span>滚动速度</span><output id="hg-dm-speed-val">1×</output></span>
-                    <input id="hg-dm-speed" type="range" min="0.5" max="2" step="0.25" value="1" />
-                  </label>
-                  <label class="hg-fp-dm-row">
-                    <span>显示区域</span>
-                    <select id="hg-dm-area">
-                      <option value="quarter">四分之一屏</option>
-                      <option value="half">半屏</option>
-                      <option value="full">全屏</option>
-                    </select>
-                  </label>
-                  <label class="hg-fp-dm-row">
-                    <span>弹幕密度</span>
-                    <select id="hg-dm-density">
-                      <option value="sparse">稀疏</option>
-                      <option value="normal">适中</option>
-                      <option value="dense">密集</option>
-                    </select>
-                  </label>
-                  <label class="hg-fp-dm-row">
-                    <span>展示方式</span>
-                    <select id="hg-dm-motion">
-                      <option value="scroll">滚动弹幕</option>
-                      <option value="system">跟随系统减少动态</option>
-                      <option value="static">静态轮换</option>
-                    </select>
-                  </label>
-                </div>
-                <div class="hg-fp-dm-section">
-                  <label class="hg-fp-dm-check">
-                    <span>过滤常见敏感词</span>
-                    <input id="hg-dm-sensitive" type="checkbox" checked />
-                  </label>
-                  <textarea class="hg-fp-dm-textarea" id="hg-dm-blocked" placeholder="自定义屏蔽词（逗号或换行分隔）"></textarea>
-                </div>
-                <div class="hg-fp-dm-actions">
-                  <button class="hg-fp-btn" id="hg-dm-reset" type="button">恢复默认</button>
-                </div>
-              </div>
-            </div>
           </div>
           <div class="hg-fp-footer-right">
             <div class="hg-fp-quality-wrap">
@@ -2802,14 +1954,12 @@
     });
     video.addEventListener("play", () => {
       syncFpPlaybackUi();
-      dmStartLoop();
     });
     video.addEventListener("volumechange", () => {
       saveAudioPrefs(video.muted, video.volume);
       syncFpPlaybackUi();
     });
     video.addEventListener("ended", () => {
-      dmStopLoop();
       if (fullPlayer.open && fullPlayer.autoNext) {
         playFullEpisodeByIndex(fullPlayer.currentIndex + 1);
       }
@@ -2841,37 +1991,22 @@
           saveSeriesProgress(fullPlayer.seriesId, ep.vid, ep.vid_index, video.currentTime);
         }
       }
-      reportCloudProgress(false);
     });
     video.addEventListener("pause", () => {
       syncFpPlaybackUi();
-      dmStopLoop();
-      if (fullPlayer.open) reportCloudProgress(true);
     });
     video.addEventListener("playing", () => {
       setFullPlayerStatus(false);
-      dmStartLoop();
     });
     video.addEventListener("canplay", () => {
       if (fullPlayer.open && video.getAttribute("src")) {
         setFullPlayerStatus(false);
-        dmStartLoop();
       }
-    });
-    video.addEventListener("seeking", () => {
-      danmakuState.anim.lastTime = undefined;
-      dmStartLoop();
     });
     video.addEventListener("seeked", () => {
       if (fullPlayer.open && video.getAttribute("src")) {
         setFullPlayerStatus(false);
-        danmakuState.anim.lastTime = undefined;
-        dmStartLoop();
       }
-    });
-    video.addEventListener("emptied", () => {
-      dmStopLoop();
-      dmClearActiveNodes();
     });
     video.addEventListener("error", () => {
       if (!fullPlayer.open || !video.getAttribute("src")) return;
@@ -2991,69 +2126,11 @@
     });
     overlay.querySelector("#hg-fp-quality-btn").addEventListener("click", (e) => {
       e.stopPropagation();
-      toggleDanmakuPopover(false);
       toggleQualityMenu();
-    });
-    overlay.querySelector("#hg-fp-dm-toggle").addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleDanmakuEnabled(false);
-    });
-    overlay.querySelector("#hg-fp-dm-settings-btn").addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleDanmakuPopover();
-    });
-    overlay.querySelector("#hg-fp-dm-close").addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleDanmakuPopover(false);
-    });
-    overlay.querySelector("#hg-fp-dm-popover").addEventListener("click", (e) => {
-      e.stopPropagation();
-    });
-    overlay.querySelector("#hg-fp-dm-popover").addEventListener("wheel", (e) => {
-      e.stopPropagation();
-    });
-    overlay.querySelector("#hg-fp-dm-retry").addEventListener("click", (e) => {
-      e.stopPropagation();
-      const ep = fullPlayer.episodes[fullPlayer.currentIndex];
-      if (fullPlayer.seriesId && ep) {
-        loadEpisodeDanmaku(fullPlayer.seriesId, ep.vid, true);
-      }
-    });
-    overlay.querySelector("#hg-dm-opacity").addEventListener("input", (e) => {
-      updateDanmakuSettings({ opacity: Number(e.target.value) });
-    });
-    overlay.querySelector("#hg-dm-fontsize").addEventListener("input", (e) => {
-      updateDanmakuSettings({ fontSize: Number(e.target.value) }, { relayout: true });
-    });
-    overlay.querySelector("#hg-dm-speed").addEventListener("input", (e) => {
-      updateDanmakuSettings({ speed: Number(e.target.value) });
-    });
-    overlay.querySelector("#hg-dm-area").addEventListener("change", (e) => {
-      updateDanmakuSettings({ area: e.target.value }, { relayout: true });
-    });
-    overlay.querySelector("#hg-dm-density").addEventListener("change", (e) => {
-      updateDanmakuSettings({ density: e.target.value }, { relayout: true });
-    });
-    overlay.querySelector("#hg-dm-motion").addEventListener("change", (e) => {
-      updateDanmakuSettings({ motionMode: e.target.value }, { relayout: true });
-    });
-    overlay.querySelector("#hg-dm-sensitive").addEventListener("change", (e) => {
-      updateDanmakuSettings({ sensitiveFilter: !!e.target.checked }, { filterActive: true });
-    });
-    overlay.querySelector("#hg-dm-blocked").addEventListener("input", (e) => {
-      updateDanmakuSettings({ blockedWords: e.target.value }, { filterActive: true });
-    });
-    overlay.querySelector("#hg-dm-reset").addEventListener("click", () => {
-      const keepEnabled = danmakuState.settings.enabled;
-      updateDanmakuSettings({ ...DEFAULT_DANMAKU_SETTINGS, enabled: keepEnabled }, { relayout: true });
-      showToast("已恢复默认弹幕设置");
     });
     overlay.addEventListener("click", (e) => {
       if (fullPlayer.qualityMenuOpen && !e.target.closest(".hg-fp-quality-wrap")) {
         toggleQualityMenu(false);
-      }
-      if (danmakuState.popoverOpen && !e.target.closest("#hg-fp-dm-wrap")) {
-        toggleDanmakuPopover(false);
       }
     });
     overlay.querySelector("#hg-fp-mini-return").addEventListener("click", () => {
@@ -3094,19 +2171,10 @@
     // Mouse wheel / trackpad vertical scroll on video stage switches previous/next episode
     let lastWheelSwitchAt = 0;
     const stageEl = overlay.querySelector(".hg-fp-stage");
-    const dmLayerEl = overlay.querySelector("#hg-fp-danmaku");
-    if (dmLayerEl && typeof ResizeObserver === "function") {
-      danmakuState.width = dmLayerEl.clientWidth;
-      danmakuState.height = dmLayerEl.clientHeight;
-      danmakuState.resizeObserver = new ResizeObserver(() => {
-        dmResizeLayer(dmLayerEl.clientWidth, dmLayerEl.clientHeight);
-      });
-      danmakuState.resizeObserver.observe(dmLayerEl);
-    }
     stageEl.addEventListener(
       "wheel",
       (e) => {
-        if (!fullPlayer.open || fullPlayer.qualityMenuOpen || danmakuState.popoverOpen) return;
+        if (!fullPlayer.open || fullPlayer.qualityMenuOpen) return;
         if (Math.abs(e.deltaY) < 18 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
         e.preventDefault();
         const now = Date.now();
@@ -3123,7 +2191,6 @@
 
     document.body.appendChild(overlay);
     syncFullPlayerHeaderButtons();
-    syncDanmakuUi();
     return overlay;
   }
 
@@ -3293,12 +2360,10 @@
       return;
     }
     if (index >= fullPlayer.episodes.length) {
-      reportCloudProgress(true);
       showToast("🎉 已看完最后一集");
       return;
     }
 
-    reportCloudProgress(true);
     const seq = ++fullPlayer.requestSeq;
     fullPlayer.currentIndex = index;
     const ep = fullPlayer.episodes[index];
@@ -3317,22 +2382,6 @@
       video.pause();
       video.removeAttribute("src");
       video.load();
-    }
-
-    // Reset danmaku for this episode and prefetch immediately if enabled
-    const sameEpisodeLoaded =
-      danmakuState.seriesId === String(fullPlayer.seriesId) &&
-      danmakuState.vid === String(ep.vid) &&
-      danmakuState.loaded &&
-      !danmakuState.error;
-    if (sameEpisodeLoaded) {
-      dmStopLoop();
-      dmClearActiveNodes();
-    } else {
-      dmResetEpisode(fullPlayer.seriesId, ep.vid);
-      if (danmakuState.settings.enabled && !desktopState.mini_mode) {
-        loadEpisodeDanmaku(fullPlayer.seriesId, ep.vid, false);
-      }
     }
 
     try {
@@ -3427,7 +2476,7 @@
       const episodes = Array.isArray(data?.episodes) ? data.episodes : [];
       if (!episodes.length) throw new Error("未获取到该剧集的分集列表");
 
-      fullPlayer.seriesTitle = data.series_title || "红果短剧";
+      fullPlayer.seriesTitle = data.series_title || "短剧";
       fullPlayer.episodes = episodes;
       if (titleEl) titleEl.textContent = fullPlayer.seriesTitle;
 
@@ -3465,10 +2514,7 @@
 
   function closeFullPlayer() {
     if (!fullPlayer.open) return;
-    reportCloudProgress(true);
     toggleQualityMenu(false);
-    toggleDanmakuPopover(false);
-    dmResetEpisode("", "");
     fullPlayer.dismissedSeriesId = fullPlayer.seriesId;
     fullPlayer.open = false;
     fullPlayer.requestSeq += 1;
@@ -3499,21 +2545,20 @@
       modal.innerHTML = `
         <div class="hg-modal-card" role="dialog" aria-label="桌面端快捷键说明">
           <div class="hg-modal-head">
-            <div class="hg-modal-title">红果短剧桌面端 · 快捷键</div>
+            <div class="hg-modal-title">快捷键</div>
             <button class="hg-modal-close" type="button" aria-label="关闭">✕</button>
           </div>
           <div class="hg-grid">
             <div class="hg-row"><span>老板键（全局隐藏并暂停静音）</span><kbd>${mod} + Shift + H</kbd></div>
             <div class="hg-row"><span>独立小窗播放（全局开关）</span><kbd>${mod} + Shift + M</kbd></div>
             <div class="hg-row"><span>窗口置顶（全局切换）</span><kbd>${mod} + Shift + T</kbd></div>
-            <div class="hg-row"><span>全集硬解播放（解锁全集）</span><kbd>U</kbd></div>
+            <div class="hg-row"><span>进入 / 退出内置全集播放器</span><kbd>U</kbd></div>
             <div class="hg-row"><span>下一集 / 上一集</span><span><kbd>↓</kbd> / <kbd>↑</kbd> · <kbd>J</kbd> / <kbd>K</kbd> · 滚轮</span></div>
             <div class="hg-row"><span>小窗内横/竖方向（自动/竖/横）</span><kbd>R</kbd></div>
             <div class="hg-row"><span>播放 / 暂停</span><kbd>Space</kbd></div>
             <div class="hg-row"><span>快进 / 快退</span><span><kbd>→</kbd> / <kbd>←</kbd></span></div>
             <div class="hg-row"><span>调节倍速（0.75x ~ 3x）</span><span><kbd>[</kbd> / <kbd>]</kbd></span></div>
             <div class="hg-row"><span>静音切换 / 清屏 / 全屏 / 选集</span><span><kbd>M</kbd> <kbd>C</kbd> <kbd>F</kbd> <kbd>E</kbd></span></div>
-            <div class="hg-row"><span>开启 / 关闭弹幕（全集播放器内）</span><kbd>D</kbd></div>
             <div class="hg-row"><span>打开 / 关闭此帮助面板</span><kbd>?</kbd></div>
           </div>
         </div>
@@ -3561,9 +2606,7 @@
           }
           if (fullPlayer.open) {
             e.preventDefault();
-            if (danmakuState.popoverOpen) {
-              toggleDanmakuPopover(false);
-            } else if (fullPlayer.qualityMenuOpen) {
+            if (fullPlayer.qualityMenuOpen) {
               toggleQualityMenu(false);
             } else if (desktopState.mini_mode && fullPlayer.drawerOpen) {
               toggleFullPlayerDrawer(false);
@@ -3645,10 +2688,6 @@
             case "KeyE":
               e.preventDefault();
               toggleFullPlayerDrawer();
-              return;
-            case "KeyD":
-              e.preventDefault();
-              toggleDanmakuEnabled(false);
               return;
             case "KeyF":
               if (video) {
@@ -3748,11 +2787,6 @@
       }
       applyRootClasses();
       syncFullPlayerHeaderButtons();
-      if (desktopState.mini_mode) {
-        dmStopLoop();
-      } else if (fullPlayer.open && danmakuState.settings.enabled) {
-        dmStartLoop();
-      }
     },
   };
 
@@ -3844,10 +2878,13 @@
       if (typeof orig !== "function") return;
       history[method] = function (...args) {
         const ret = orig.apply(this, args);
+        // 路由地址已同步更新，立即切换净化状态，避免新页面首帧闪现待隐藏内容。
+        applyRootClasses();
         setTimeout(() => {
           syncFullPlayerHeaderButtons();
           maybeAutoOpenFullPlayer();
           syncRecommendHint();
+          scheduleUiSync();
         }, 0);
         return ret;
       };
@@ -3855,17 +2892,21 @@
     wrap("pushState");
     wrap("replaceState");
     window.addEventListener("popstate", () => {
+      applyRootClasses();
       setTimeout(() => {
         syncFullPlayerHeaderButtons();
         maybeAutoOpenFullPlayer();
         syncRecommendHint();
+        scheduleUiSync();
       }, 0);
     });
   }
 
   let observerStarted = false;
   let lastHref = "";
-  const observer = new MutationObserver(() => {
+  let uiSyncFrame = 0;
+  function syncPageUi() {
+    cleanOfficialUi();
     makeHeaderDraggable();
     if (window.location.href !== lastHref) {
       lastHref = window.location.href;
@@ -3874,7 +2915,16 @@
     }
     syncRecommendHint();
     silenceUnderlyingWebVideos();
-  });
+  }
+  function scheduleUiSync() {
+    if (uiSyncFrame) return;
+    const schedule = window.requestAnimationFrame || ((cb) => setTimeout(cb, 16));
+    uiSyncFrame = schedule(() => {
+      uiSyncFrame = 0;
+      syncPageUi();
+    });
+  }
+  const observer = new MutationObserver(scheduleUiSync);
 
   function startObserver() {
     if (observerStarted || !document.documentElement) return;
@@ -3889,6 +2939,7 @@
   function boot() {
     injectStyles();
     applyRootClasses();
+    cleanOfficialUi();
     makeHeaderDraggable();
     hookHistoryNavigation();
     startObserver();
@@ -3900,8 +2951,21 @@
       .catch(() => {});
   }
 
-  injectStyles();
-  applyRootClasses();
+  function bootstrapEarlyUi() {
+    injectStyles();
+    applyRootClasses();
+    if (document.documentElement && document.getElementById("hg-desktop-style")) return;
+    const earlyObserver = new MutationObserver(() => {
+      injectStyles();
+      applyRootClasses();
+      if (document.documentElement && document.getElementById("hg-desktop-style")) {
+        earlyObserver.disconnect();
+      }
+    });
+    earlyObserver.observe(document, { childList: true, subtree: true });
+  }
+
+  bootstrapEarlyUi();
   bindKeyboardShortcuts();
 
   if (document.readyState === "loading") {
