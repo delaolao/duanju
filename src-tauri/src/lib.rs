@@ -1,7 +1,10 @@
 mod hg;
 mod state;
 
-use hg::{account::CloudProgress, api::SeriesEpisodes, BridgeStatus, HgEngine, ResolvedStream};
+use hg::{
+    account::CloudProgress, api::SeriesEpisodes, danmaku::DanmakuResponse, BridgeStatus, HgEngine,
+    ResolvedStream,
+};
 use state::{
     AppState, DesktopStateSnapshot, MiniProgressUpdate, MiniSession, MINI_HEIGHT, MINI_LAND_HEIGHT,
     MINI_LAND_WIDTH, MINI_WIDTH,
@@ -825,6 +828,18 @@ async fn sync_cloud_progress(
 }
 
 #[tauri::command]
+async fn fetch_episode_danmaku(
+    engine: tauri::State<'_, Arc<HgEngine>>,
+    series_id: String,
+    vid: String,
+    fresh: Option<bool>,
+) -> Result<DanmakuResponse, String> {
+    Ok(engine
+        .fetch_danmaku(&series_id, &vid, fresh.unwrap_or(false))
+        .await)
+}
+
+#[tauri::command]
 async fn resolve_episode_stream(
     engine: tauri::State<'_, Arc<HgEngine>>,
     series_id: String,
@@ -1216,11 +1231,13 @@ pub fn run() {
             get_cloud_progress,
             sync_cloud_progress,
             resolve_episode_stream,
+            fetch_episode_danmaku,
         ])
         .setup(|app| {
             let handle = app.handle();
             app.manage(AppState::load(handle));
-            app.manage(HgEngine::start());
+            let config_dir = handle.path().app_config_dir().ok();
+            app.manage(HgEngine::start_with_config_dir(config_dir));
 
             let tray_handles = setup_tray(handle)?;
             app.manage(tray_handles);

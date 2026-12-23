@@ -23,6 +23,7 @@ fn main() {
                 "get_cloud_progress",
                 "sync_cloud_progress",
                 "resolve_episode_stream",
+                "fetch_episode_danmaku",
             ]),
         ),
     )

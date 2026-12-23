@@ -17,7 +17,15 @@ use uuid::Uuid;
 
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 
-const REGISTER_URL: &str = "https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
+static BEST_REGISTER_HOST_IDX: AtomicUsize = AtomicUsize::new(0);
+
+const REGISTER_HOSTS: &[&str] = &[
+    "log5-applog-lf.fqnovel.com",
+    "log5-applog-hl.fqnovel.com",
+    "log3-applog-hl.fqnovel.com",
+    "log3-applog-lf.fqnovel.com",
+];
+const REGISTER_PATH_QUERY: &str = "/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
 const KDF_SALT_HEX: &str = "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58";
 
 #[derive(Debug, Clone, Copy)]
@@ -221,7 +229,7 @@ impl DeviceManager {
                 Ok(identity)
             }
             Err(err) => {
-                *self.retry_after.lock().await = Some(Instant::now() + Duration::from_secs(5));
+                *self.retry_after.lock().await = Some(Instant::now() + Duration::from_secs(1));
                 Err(err)
             }
         }
@@ -437,55 +445,88 @@ async fn register_once(client: &Client, profile: DeviceProfile) -> Result<Device
         profile.os_version, profile.device_model, profile.build_id
     );
 
-    let resp = client
-        .post(REGISTER_URL)
-        .timeout(Duration::from_secs(10))
-        .header("User-Agent", ua)
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/octet-stream;tt-data=a")
-        .header("log-encode-type", "gzip")
-        .header("x-ss-dp", "8662")
-        .header("x-ss-req-ticket", now.to_string())
-        .header("x-vc-bdturing-sdk-version", "4.0.3.cn")
-        .header("lc", "101")
-        .header("sdk-version", "2")
-        .header("passport-sdk-version", "5051452")
-        .header("x-neptune", "-8|50:51:59:30:40:47:49:39")
-        .header("x-ss-stub", stub)
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| format!("匿名设备注册网络失败: {e}"))?;
+    let start_idx = BEST_REGISTER_HOST_IDX.load(Ordering::Relaxed) % REGISTER_HOSTS.len();
+    let mut last_err = "匿名设备注册失败".to_string();
 
-    if !resp.status().is_success() {
-        return Err(format!("匿名设备注册 HTTP {}", resp.status()));
+    for attempt in 0..REGISTER_HOSTS.len() {
+        let host_idx = (start_idx + attempt) % REGISTER_HOSTS.len();
+        let host = REGISTER_HOSTS[host_idx];
+        let url = format!("https://{host}{REGISTER_PATH_QUERY}");
+
+        let resp = match client
+            .post(&url)
+            .timeout(Duration::from_secs(6))
+            .header("User-Agent", &ua)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/octet-stream;tt-data=a")
+            .header("log-encode-type", "gzip")
+            .header("x-ss-dp", "8662")
+            .header("x-ss-req-ticket", now.to_string())
+            .header("x-vc-bdturing-sdk-version", "4.0.3.cn")
+            .header("lc", "101")
+            .header("sdk-version", "2")
+            .header("passport-sdk-version", "5051452")
+            .header("x-neptune", "-8|50:51:59:30:40:47:49:39")
+            .header("x-ss-stub", &stub)
+            .body(body.clone())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("[DeviceRegister] network error on {host}: {e}");
+                last_err = format!("匿名设备注册网络失败 ({host}): {e}");
+                continue;
+            }
+        };
+
+        if !resp.status().is_success() {
+            last_err = format!("匿名设备注册 HTTP {} ({host})", resp.status());
+            continue;
+        }
+
+        let text = match resp.text().await {
+            Ok(t) => t,
+            Err(e) => {
+                last_err = format!("读取设备注册响应失败 ({host}): {e}");
+                continue;
+            }
+        };
+        let json: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                last_err = format!("解析设备注册响应失败 ({host}): {e}");
+                continue;
+            }
+        };
+
+        let code = json
+            .get("code")
+            .or_else(|| json.get("Code"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if code != 0 {
+            last_err = format!("匿名设备注册被拒绝 (code={code})");
+            continue;
+        }
+
+        let Some(device_id) = response_id(&json, "device_id") else {
+            last_err = "设备注册响应缺少 device_id".to_string();
+            continue;
+        };
+        let Some(iid) = response_id(&json, "install_id") else {
+            last_err = "设备注册响应缺少 install_id".to_string();
+            continue;
+        };
+
+        BEST_REGISTER_HOST_IDX.store(host_idx, Ordering::Relaxed);
+        return Ok(DeviceIdentity {
+            device_id,
+            iid,
+            cdid,
+            profile,
+        });
     }
 
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取设备注册响应失败: {e}"))?;
-    let json: Value =
-        serde_json::from_str(&text).map_err(|e| format!("解析设备注册响应失败: {e}"))?;
-
-    let code = json
-        .get("code")
-        .or_else(|| json.get("Code"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    if code != 0 {
-        return Err(format!("匿名设备注册被拒绝 (code={code})"));
-    }
-
-    let device_id = response_id(&json, "device_id")
-        .ok_or_else(|| "设备注册响应缺少 device_id".to_string())?;
-    let iid = response_id(&json, "install_id")
-        .ok_or_else(|| "设备注册响应缺少 install_id".to_string())?;
-
-    Ok(DeviceIdentity {
-        device_id,
-        iid,
-        cdid,
-        profile,
-    })
+    Err(last_err)
 }

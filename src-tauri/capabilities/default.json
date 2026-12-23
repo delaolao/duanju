@@ -30,6 +30,7 @@
     "allow-prefetch-series",
     "allow-get-cloud-progress",
     "allow-sync-cloud-progress",
-    "allow-resolve-episode-stream"
+    "allow-resolve-episode-stream",
+    "allow-fetch-episode-danmaku"
   ]
 }

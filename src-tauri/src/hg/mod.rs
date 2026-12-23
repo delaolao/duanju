@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod api;
+pub mod danmaku;
 pub mod device;
 pub mod mp4_decrypt;
 pub mod signature;
@@ -15,7 +16,9 @@ use api::{
     fetch_episode_list, fetch_play_url, is_valid_numeric_id, normalize_quality_id, PlayInfo,
     QualityOption, SeriesEpisodes,
 };
+use danmaku::{DanmakuManager, DanmakuResponse};
 use device::DeviceManager;
+use std::path::PathBuf;
 use mp4_decrypt::{
     decrypt_mp4_buffer, inspect_moov_prefix, MoovPrefixStatus, StreamingDecryptPlan,
 };
@@ -273,6 +276,7 @@ impl EpisodeStream {
 pub struct HgEngine {
     client: Client,
     devices: DeviceManager,
+    danmaku: DanmakuManager,
     token: String,
     port: OnceLock<u16>,
     init_error: OnceLock<String>,
@@ -284,7 +288,12 @@ pub struct HgEngine {
 }
 
 impl HgEngine {
+    #[allow(dead_code)]
     pub fn start() -> Arc<Self> {
+        Self::start_with_config_dir(None)
+    }
+
+    pub fn start_with_config_dir(config_dir: Option<PathBuf>) -> Arc<Self> {
         let mut token_bytes = [0u8; 24];
         rand::thread_rng().fill_bytes(&mut token_bytes);
         let token = hex::encode(token_bytes);
@@ -298,6 +307,7 @@ impl HgEngine {
         let engine = Arc::new(Self {
             client,
             devices: DeviceManager::new(),
+            danmaku: DanmakuManager::new(config_dir),
             token,
             port: OnceLock::new(),
             init_error: OnceLock::new(),
@@ -360,6 +370,15 @@ impl HgEngine {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Err("本地原生流服务尚未就绪".to_string())
+    }
+
+    pub async fn fetch_danmaku(
+        &self,
+        series_id: &str,
+        vid: &str,
+        fresh: bool,
+    ) -> DanmakuResponse {
+        self.danmaku.fetch(series_id, vid, fresh).await
     }
 
     pub async fn fetch_episodes(&self, series_id: &str) -> Result<SeriesEpisodes, String> {
@@ -1124,6 +1143,7 @@ mod tests {
         let engine = Arc::new(HgEngine {
             client,
             devices: DeviceManager::new(),
+            danmaku: DanmakuManager::new(None),
             token,
             port: OnceLock::new(),
             init_error: OnceLock::new(),
