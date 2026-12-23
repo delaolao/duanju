@@ -1,3 +1,12 @@
+> **ChatGPT / Codex、Gemini、Claude、Grok、Muse 等业务，**
+> **有订阅、续费、升级需求的老板们，随时滴滴我～**
+>
+> **新用户提供免费辅助注册 验证 安装 开通 指导服务！**
+>
+> **vx：aiyouyou_pro**
+>
+> **网址：https://aitopvip.com/**
+
 ## 核心功能
 
 | 能力 | 说明 |
