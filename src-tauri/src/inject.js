@@ -1120,8 +1120,29 @@
     }
   }
 
+  function isElementVisible(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    if (el.closest && el.closest("[hidden]")) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    try {
+      const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (style && (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")) {
+        return false;
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function isElementInViewport(el) {
+    if (!isElementVisible(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+  }
+
   function getCurrentEpisodeNumber() {
-    const activeBtn = document.querySelector('button[class*="pc-episode-active-"]');
+    const btns = Array.from(document.querySelectorAll('button[class*="pc-episode-active-"]'));
+    const activeBtn = btns.find((b) => isElementInViewport(b)) || btns.find((b) => isElementVisible(b));
     if (activeBtn) {
       const label = activeBtn.getAttribute("aria-label") || activeBtn.textContent || "";
       const m = label.match(/(\d+)/);
@@ -2251,7 +2272,210 @@
     return null;
   }
 
-  function extractSeriesIdFromElement(el) {
+  function extractSeriesIdFromFeedItem(item) {
+    if (!item || typeof item !== "object") return null;
+    const direct = [
+      item.series_id,
+      item.seriesId,
+      item.video_series_id,
+      item.book_id,
+      item.bookId,
+      item.detail && item.detail.series_id,
+      item.detail && item.detail.seriesId,
+      item.detail && item.detail.video_series_id,
+      item.detail && item.detail.book_id,
+      item.detail && item.detail.bookId,
+    ];
+    for (const val of direct) {
+      if (val != null && /^\d{10,30}$/.test(String(val))) {
+        return String(val);
+      }
+    }
+    return extractSeriesIdFromObject(item);
+  }
+
+  function getFeedItemTitle(item) {
+    if (!item || typeof item !== "object") return "";
+    const raw =
+      (item.detail && (item.detail.series_name || item.detail.seriesName || item.detail.series_title || item.detail.title)) ||
+      item.series_name ||
+      item.seriesName ||
+      item.series_title ||
+      item.title ||
+      "";
+    return typeof raw === "string" ? raw.trim() : "";
+  }
+
+  function getVisibleActiveFeedSlide() {
+    const slides = Array.from(document.querySelectorAll(".swiper-slide-active"));
+    return slides.find((el) => isElementInViewport(el)) || slides.find((el) => isElementVisible(el)) || null;
+  }
+
+  function getVisibleFeedContainer() {
+    const feeds = Array.from(document.querySelectorAll("[data-home-feed]"));
+    return feeds.find((el) => isElementVisible(el)) || null;
+  }
+
+  function detectActiveFeedSeriesId() {
+    const activeSlide = getVisibleActiveFeedSlide();
+    const feedContainer =
+      (activeSlide && activeSlide.closest && activeSlide.closest("[data-home-feed]")) ||
+      getVisibleFeedContainer();
+    const startEl = activeSlide || feedContainer;
+    if (!startEl) return null;
+
+    // 1. Collect active slide identity signals (index, data-feed-item, visible panel title)
+    const activeFeedAttr =
+      (activeSlide &&
+        activeSlide.querySelector &&
+        activeSlide.querySelector("[data-feed-item]")?.getAttribute("data-feed-item")) ||
+      (activeSlide && activeSlide.getAttribute && activeSlide.getAttribute("data-feed-item")) ||
+      null;
+
+    let swiperIndex = null;
+    if (activeSlide) {
+      const attrIdx = activeSlide.getAttribute && activeSlide.getAttribute("data-swiper-slide-index");
+      if (attrIdx != null && /^\d+$/.test(attrIdx.trim())) {
+        swiperIndex = parseInt(attrIdx.trim(), 10);
+      }
+      if (swiperIndex == null) {
+        try {
+          const fk = Object.keys(activeSlide).find((k) => k.startsWith("__reactFiber$"));
+          let f = fk ? activeSlide[fk] : null;
+          for (let step = 0; step < 5 && f; step += 1) {
+            const idx = f.memoizedProps?.swiperSlideIndex;
+            if (typeof idx === "number" && Number.isInteger(idx) && idx >= 0) {
+              swiperIndex = idx;
+              break;
+            }
+            f = f.return;
+          }
+        } catch (_) {}
+      }
+      if (swiperIndex == null) {
+        const swiperEl = activeSlide.closest ? activeSlide.closest(".swiper") : null;
+        const sw = swiperEl && swiperEl.swiper;
+        if (sw) {
+          if (typeof sw.realIndex === "number" && sw.realIndex >= 0) {
+            swiperIndex = sw.realIndex;
+          } else if (typeof sw.activeIndex === "number" && sw.activeIndex >= 0) {
+            swiperIndex = sw.activeIndex;
+          }
+        }
+      }
+      if (swiperIndex == null && activeSlide.parentElement) {
+        const domIdx = Array.from(activeSlide.parentElement.children).indexOf(activeSlide);
+        if (domIdx >= 0) swiperIndex = domIdx;
+      }
+    }
+
+    const scopeRoot = feedContainer || (activeSlide && activeSlide.closest && activeSlide.closest("main")) || document;
+    const titleCandidates = Array.from(
+      scopeRoot.querySelectorAll('h2[class*="panelTitle"], h2, [class*="panelTitle"]')
+    );
+    const visibleTitleEl = titleCandidates.find((el) => {
+      if (!isElementInViewport(el)) return false;
+      const t = (el.textContent || "").trim();
+      return t.length > 0 && !/^(红果短剧|简介|选集|推荐短剧|热播)/.test(t);
+    });
+    const visibleTitle = visibleTitleEl ? (visibleTitleEl.textContent || "").trim() : "";
+
+    // 2. Walk React fiber from activeSlide / feedContainer to find feed items array or direct slide item
+    try {
+      const fiberKey = Object.keys(startEl).find(
+        (k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")
+      );
+      if (!fiberKey) return null;
+
+      let fiber = startEl[fiberKey];
+      let feedItems = null;
+      let selectedEntryId = null;
+
+      for (let step = 0; step < 26 && fiber; step += 1) {
+        const props = fiber.memoizedProps || fiber.pendingProps;
+        if (props && typeof props === "object") {
+          // If an intermediate slide component receives the current item directly, use it
+          if (step <= 6 && !Array.isArray(props.items) && !props.view) {
+            const directId =
+              extractSeriesIdFromFeedItem(props.item) ||
+              extractSeriesIdFromFeedItem(props.detail) ||
+              extractSeriesIdFromObject(props);
+            if (directId) return directId;
+          }
+
+          if (props.view && Array.isArray(props.view.items) && props.view.items.length > 0) {
+            feedItems = props.view.items;
+            selectedEntryId = props.view.selectedEntryId || null;
+            break;
+          }
+          if (Array.isArray(props.items) && props.items.length > 0 && extractSeriesIdFromFeedItem(props.items[0])) {
+            feedItems = props.items;
+            selectedEntryId = props.selectedEntryId || null;
+            break;
+          }
+        }
+
+        // Backup: check hook ref records (e.g. hook0.current.records)
+        let hook = fiber.memoizedState;
+        let hi = 0;
+        while (hook && typeof hook === "object" && hi < 12) {
+          const rec = hook.memoizedState?.current?.records;
+          if (Array.isArray(rec) && rec.length > 0 && extractSeriesIdFromFeedItem(rec[0])) {
+            feedItems = rec;
+            break;
+          }
+          hook = hook.next;
+          hi += 1;
+        }
+        if (feedItems) break;
+
+        fiber = fiber.return;
+      }
+
+      if (!feedItems || !feedItems.length) return null;
+
+      const byIdx =
+        swiperIndex != null && swiperIndex >= 0 && swiperIndex < feedItems.length
+          ? feedItems[swiperIndex]
+          : null;
+      const byAttr = activeFeedAttr
+        ? feedItems.find(
+            (it) =>
+              it &&
+              (it.recommend_group_id === activeFeedAttr ||
+                it.entry_id === activeFeedAttr ||
+                it.item_id === activeFeedAttr ||
+                it.detail?.recommend_group_id === activeFeedAttr ||
+                it.detail?.vid === activeFeedAttr ||
+                it.detail?.item_id === activeFeedAttr)
+          ) || null
+        : null;
+      const byTitle = visibleTitle
+        ? feedItems.find((it) => getFeedItemTitle(it) === visibleTitle) || null
+        : null;
+
+      let chosen = null;
+      if (byIdx && (!visibleTitle || byIdx === byTitle || byIdx === byAttr)) {
+        chosen = byIdx;
+      } else if (byAttr) {
+        chosen = byAttr;
+      } else if (byTitle) {
+        chosen = byTitle;
+      } else if (byIdx) {
+        chosen = byIdx;
+      } else if (selectedEntryId) {
+        chosen = feedItems.find((it) => it && it.entry_id === selectedEntryId) || null;
+      }
+
+      if (chosen) {
+        return extractSeriesIdFromFeedItem(chosen);
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  function extractSeriesIdFromElement(el, { allowDescendantLinks = false } = {}) {
     if (!el) return null;
     if (el.getAttribute) {
       const href = el.getAttribute("href");
@@ -2262,9 +2486,10 @@
         if (v && /^\d{10,30}$/.test(v)) return v;
       }
     }
-    if (el.querySelectorAll) {
+    if (allowDescendantLinks && el.querySelectorAll) {
       const links = el.querySelectorAll('a[href*="/player/"], a[href*="series_id="], a[href*="video_series_id="]');
       for (const a of links) {
+        if (!isElementVisible(a)) continue;
         const id = extractSeriesIdFromUrlString(a.getAttribute("href"));
         if (id) return id;
       }
@@ -2302,55 +2527,58 @@
     const qid = params.get("series_id") || params.get("video_series_id");
     if (qid && /^\d{6,30}$/.test(qid)) return qid;
 
-    // 1. Active episode button in right-hand panel (always reflects the live drama on 推荐/播放页)
-    const activeEpBtn =
-      document.querySelector('button[class*="pc-episode-active-"]') ||
-      document.querySelector('button[aria-label="第1集"]');
+    // 1. Active recommendation feed (?tab=feed / visible swiper feed)
+    const activeSlide = getVisibleActiveFeedSlide();
+    const visibleFeed = getVisibleFeedContainer();
+    if (activeSlide || visibleFeed) {
+      const feedId = detectActiveFeedSeriesId();
+      if (feedId) return feedId;
+      // On a live recommendation feed, only check the visible active slide's own props —
+      // never fall through to document-wide links (which belong to the hidden 首页 tab).
+      if (activeSlide) {
+        const directSlideId = extractSeriesIdFromElement(activeSlide, { allowDescendantLinks: false });
+        if (directSlideId) return directSlideId;
+      }
+      return null;
+    }
+
+    // 2. Active visible episode button in right-hand panel
+    const epBtns = Array.from(
+      document.querySelectorAll('button[class*="pc-episode-active-"], button[aria-label="第1集"]')
+    );
+    const activeEpBtn = epBtns.find((b) => isElementInViewport(b)) || epBtns.find((b) => isElementVisible(b));
     if (activeEpBtn) {
-      const id = extractSeriesIdFromElement(activeEpBtn);
+      const id = extractSeriesIdFromElement(activeEpBtn, { allowDescendantLinks: false });
       if (id) return id;
     }
 
-    // 2. Active swiper slide on 推荐 feed
-    const activeSlide = document.querySelector(".swiper-slide-active");
-    if (activeSlide) {
-      const id = extractSeriesIdFromElement(activeSlide);
-      if (id) return id;
-    }
-
-    // 3. Currently playing (or visible) web <video> element and its ancestors
+    // 3. Currently playing (or visible) web <video> element and its local ancestors
     const webVideos = Array.from(document.querySelectorAll("video")).filter(
-      (v) => v.id !== "hg-native-video"
+      (v) => v.id !== "hg-native-video" && isElementVisible(v)
     );
     const activeVideo =
       webVideos.find((v) => !v.paused && !v.ended && v.readyState > 1) ||
-      webVideos.find((v) => v.offsetParent !== null) ||
       webVideos[0];
     if (activeVideo) {
       let node = activeVideo;
-      for (let i = 0; i < 14 && node && node !== document.body; i += 1) {
-        const id = extractSeriesIdFromElement(node);
+      for (let i = 0; i < 10 && node && node !== document.body && node !== document.documentElement; i += 1) {
+        // Stop before climbing into the whole page shell that may contain hidden tabs/nav
+        if (node.querySelector && node.querySelector("header")) break;
+        const id = extractSeriesIdFromElement(node, { allowDescendantLinks: false });
         if (id) return id;
         node = node.parentElement;
       }
     }
 
-    // 4. "查看更多 · 全XX集" button or visible links on the current view
-    const moreBtn = Array.from(document.querySelectorAll("button, a")).find((el) =>
-      /查看更多/.test(el.textContent || "")
+    // 4. Visible "查看更多 · 全XX集" button on the current view
+    const moreBtn = Array.from(document.querySelectorAll("button, a")).find(
+      (el) => isElementInViewport(el) && /查看更多/.test(el.textContent || "")
     );
     if (moreBtn) {
-      const id = extractSeriesIdFromElement(moreBtn);
+      const id = extractSeriesIdFromElement(moreBtn, { allowDescendantLinks: false });
       if (id) return id;
     }
 
-    const anyLink = document.querySelector(
-      'a[href*="/player/"], a[href*="series_id="], a[href*="video_series_id="]'
-    );
-    if (anyLink) {
-      const id = extractSeriesIdFromUrlString(anyLink.getAttribute("href"));
-      if (id) return id;
-    }
     return null;
   }
 
@@ -3535,10 +3763,10 @@
 
   function isRecommendFeedPage() {
     if (fullPlayer.open || desktopState.mini_mode || isDramaRoute()) return false;
-    if (document.querySelector(".swiper-slide-active")) return true;
+    if (getVisibleActiveFeedSlide() || getVisibleFeedContainer()) return true;
     const videos = document.querySelectorAll("video");
     for (const v of videos) {
-      if (v.id !== "hg-native-video" && v.offsetParent !== null) {
+      if (v.id !== "hg-native-video" && isElementVisible(v)) {
         return true;
       }
     }
