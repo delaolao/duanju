@@ -33,7 +33,7 @@
 
 - **macOS（未签名／未公证版）**：如提示「已损坏，无法打开」或「无法验证开发者」，先将应用拖入 `应用程序`，再在终端执行：
   ```sh
-  xattr -cr /Applications/红果短剧.app
+  xattr -cr /Applications/HongguoDesktop.app
   ```
   如仍被拦截，请前往 **系统设置 → 隐私与安全性** 点击 **仍要打开**。
 - **Windows**：如遇 Microsoft Defender SmartScreen 拦截提示，点击 **「更多信息」→「仍要运行」** 即可。
@@ -118,9 +118,13 @@ npm run tauri build -- --target x86_64-apple-darwin
 - **为什么某些分集仍然加载失败（`NO_COMPATIBLE_SOURCE`）？**
   系统 WebView 原生硬解不支持字节自研的 ByteVC2 编码。内置引擎已自动尝试多路由与 `use_os_player=1`、`fallback_api` 切换 H.264/HEVC；若上游对该分集仅返回不兼容编码或无有效片源，则暂时无法在原生硬解模式下播放。
 - **需要同时支持下载、合并 MP4、自定义源或软解怎么办？**
-  本项目定位为**轻量在线追剧桌面端**。如果你需要多线程下载、整剧 MP4 合并、西饭/河马/自定义源、弹幕表情或 WASM 软解回退，可以参考同系列的 Electron 全功能客户端 `hongguo-drama`。
+  本项目定位为**轻量在线追剧桌面端**。如果你需要多线程下载、整剧 MP4 合并、西饭/河马/自定义源、弹幕表情或 WASM 软解回退，可以参考同系列的 Electron 全功能客户端 [`hongguo-drama`](https://github.com/jackotom/hongguo-drama)。
 - **画质为什么有时回退到 720P？**
   客户端默认会持久化写入 `1080p` 画质偏好，但未登录状态或上游未提供 1080P 流时，网页端/接口会自动回退到可用最高画质。
+
+## 致谢
+
+感谢 [@jackotom](https://github.com/jackotom) 开源的 [hongguo-drama](https://github.com/jackotom/hongguo-drama) 项目，本项目参考并借鉴了该仓库的设计思路与实现，在此致以诚挚的感谢。
 
 ## 免责声明
 
