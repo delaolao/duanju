@@ -21,6 +21,7 @@ use rand::RngCore;
 use reqwest::Client;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, Mutex, Notify, Semaphore};
@@ -38,6 +39,7 @@ const STREAM_CONCURRENCY: usize = 3;
 const PARALLEL_PROBE_CHUNK: usize = 512 * 1024;
 const PARALLEL_MIN_TOTAL: usize = 1_200_000;
 const PARALLEL_WORKERS: usize = 4;
+const OPEN_WAIT_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BridgeStatus {
@@ -269,6 +271,59 @@ impl EpisodeStream {
     }
 }
 
+struct InFlightOpenGuard {
+    engine: Arc<HgEngine>,
+    key: String,
+    tx: broadcast::Sender<Result<EpisodeStream, String>>,
+    finished: bool,
+}
+
+impl InFlightOpenGuard {
+    fn remove_entry(&self) {
+        let mut map = self
+            .engine
+            .in_flight_opens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.remove(&self.key);
+    }
+
+    fn finish(mut self, result: Result<EpisodeStream, String>) {
+        self.finished = true;
+        self.remove_entry();
+        let _ = self.tx.send(result);
+    }
+}
+
+impl Drop for InFlightOpenGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        // The leader task was cancelled or panicked before it could publish a
+        // result: remove the in-flight entry and wake every follower with an error
+        // instead of leaving them blocked on a sender that will never send.
+        self.remove_entry();
+        let _ = self.tx.send(Err("片源加载任务异常中断".to_string()));
+    }
+}
+
+async fn wait_for_open(
+    rx: &mut broadcast::Receiver<Result<EpisodeStream, String>>,
+    timeout: Duration,
+) -> Result<EpisodeStream, String> {
+    match tokio::time::timeout(timeout, rx.recv()).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(broadcast::error::RecvError::Closed)) => {
+            Err("片源加载任务异常结束".to_string())
+        }
+        Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
+            Err(format!("片源加载结果丢失（跳过 {skipped} 条）"))
+        }
+        Err(_) => Err("等待片源加载超时".to_string()),
+    }
+}
+
 pub struct HgEngine {
     client: Client,
     devices: DeviceManager,
@@ -279,7 +334,9 @@ pub struct HgEngine {
     play_cache: Mutex<HashMap<String, CachedValue<PlayInfo>>>,
     buffer_cache: Mutex<BufferCache>,
     active_streams: Mutex<HashMap<String, Arc<ProgressiveEpisode>>>,
-    in_flight_opens: Mutex<HashMap<String, broadcast::Sender<Result<EpisodeStream, String>>>>,
+    in_flight_opens:
+        std::sync::Mutex<HashMap<String, broadcast::Sender<Result<EpisodeStream, String>>>>,
+    server_ready: AtomicBool,
 }
 
 impl HgEngine {
@@ -318,7 +375,8 @@ impl HgEngine {
             play_cache: Mutex::new(HashMap::new()),
             buffer_cache: Mutex::new(BufferCache::new()),
             active_streams: Mutex::new(HashMap::new()),
-            in_flight_opens: Mutex::new(HashMap::new()),
+            in_flight_opens: std::sync::Mutex::new(HashMap::new()),
+            server_ready: AtomicBool::new(false),
         });
 
         let eng_for_server = engine.clone();
@@ -356,10 +414,14 @@ impl HgEngine {
 
     pub fn status(&self) -> BridgeStatus {
         BridgeStatus {
-            ready: self.port.get().is_some(),
+            ready: self.port.get().is_some() && self.server_ready.load(Ordering::SeqCst),
             port: self.port.get().copied(),
             error: self.init_error.get().cloned(),
         }
+    }
+
+    pub(crate) fn set_server_ready(&self, ready: bool) {
+        self.server_ready.store(ready, Ordering::SeqCst);
     }
 
     async fn wait_port(&self) -> Result<u16, String> {
@@ -558,44 +620,50 @@ impl HgEngine {
         }
 
         // 3. Deduplicate concurrent probes for the same episode + quality
-        let (rx_opt, tx_opt) = {
-            let mut map = self.in_flight_opens.lock().await;
+        enum OpenWait {
+            Leader(broadcast::Sender<Result<EpisodeStream, String>>),
+            Follower(broadcast::Receiver<Result<EpisodeStream, String>>),
+        }
+
+        let wait = {
+            let mut map = self
+                .in_flight_opens
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(sender) = map.get(&cache_key) {
-                (Some(sender.subscribe()), None)
+                OpenWait::Follower(sender.subscribe())
             } else {
                 let (tx, _) = broadcast::channel(8);
                 map.insert(cache_key.clone(), tx.clone());
-                (None, Some(tx))
+                OpenWait::Leader(tx)
             }
         };
 
-        if let Some(mut rx) = rx_opt {
-            return rx
-                .recv()
-                .await
-                .map_err(|_| "等待片源加载被中断".to_string())?;
-        }
-
-        let tx = tx_opt.expect("leader has tx");
-        let mut rx = tx.subscribe();
-        let variants = tier.variants.clone();
-        let engine = self.clone();
-        let leader_key = cache_key.clone();
-        // Run the leader as its own task. If this caller is cancelled while waiting,
-        // the task still finishes, removes the in-flight entry and wakes all followers.
-        tokio::spawn(async move {
-            let result = engine
-                .start_streaming_or_fallback(&leader_key, &variants)
-                .await;
-            {
-                let mut map = engine.in_flight_opens.lock().await;
-                map.remove(&leader_key);
+        match wait {
+            OpenWait::Follower(mut rx) => wait_for_open(&mut rx, OPEN_WAIT_TIMEOUT).await,
+            OpenWait::Leader(tx) => {
+                let mut rx = tx.subscribe();
+                let variants = tier.variants.clone();
+                let engine = self.clone();
+                let leader_key = cache_key.clone();
+                // Run the leader as its own task. If this caller is cancelled while
+                // waiting, the task still finishes, removes the in-flight entry and
+                // wakes all followers. The guard covers cancellation/panic of the task.
+                let guard = InFlightOpenGuard {
+                    engine: engine.clone(),
+                    key: leader_key.clone(),
+                    tx: tx.clone(),
+                    finished: false,
+                };
+                tokio::spawn(async move {
+                    let result = engine
+                        .start_streaming_or_fallback(&leader_key, &variants)
+                        .await;
+                    guard.finish(result);
+                });
+                wait_for_open(&mut rx, OPEN_WAIT_TIMEOUT).await
             }
-            let _ = tx.send(result);
-        });
-        rx.recv()
-            .await
-            .map_err(|_| "片源加载任务异常结束".to_string())?
+        }
     }
 
     pub async fn load_episode_buffer(
@@ -677,7 +745,7 @@ impl HgEngine {
         }
 
         let mut prefix =
-            read_response_limited(first_resp, MAX_SINGLE_MEDIA_BYTES, "片源首块").await?;
+            read_response_limited(first_resp, STREAM_PROBE_CHUNK, "片源首块").await?;
         if prefix.is_empty() {
             return Err("媒体内容为空".to_string());
         }
@@ -1031,7 +1099,8 @@ async fn download_media_parallel(
         return Err("片源体积超过上限".to_string());
     }
 
-    let first_bytes = read_response_limited(first_resp, MAX_SINGLE_MEDIA_BYTES, "片源首块").await?;
+    let first_bytes =
+        read_response_limited(first_resp, PARALLEL_PROBE_CHUNK, "片源首块").await?;
     let first_len = first_bytes.len();
     if first_len >= total {
         return Ok(first_bytes);
@@ -1095,29 +1164,31 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    #[tokio::test]
-    #[ignore]
-    async fn live_full_episode_and_stream_e2e() {
-        let mut token_bytes = [0u8; 24];
-        rand::thread_rng().fill_bytes(&mut token_bytes);
-        let token = hex::encode(token_bytes);
+    fn test_engine() -> Arc<HgEngine> {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap();
-        let engine = Arc::new(HgEngine {
+        Arc::new(HgEngine {
             client,
             devices: DeviceManager::new(),
-            token,
+            token: "test-token".to_string(),
             port: OnceLock::new(),
             init_error: OnceLock::new(),
             episode_cache: Mutex::new(HashMap::new()),
             play_cache: Mutex::new(HashMap::new()),
             buffer_cache: Mutex::new(BufferCache::new()),
             active_streams: Mutex::new(HashMap::new()),
-            in_flight_opens: Mutex::new(HashMap::new()),
-        });
+            in_flight_opens: std::sync::Mutex::new(HashMap::new()),
+            server_ready: AtomicBool::new(false),
+        })
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_full_episode_and_stream_e2e() {
+        let engine = test_engine();
         let port = stream_server::start_stream_server(engine.clone())
             .await
             .expect("stream server should start");
@@ -1251,5 +1322,63 @@ mod tests {
         assert!(header_str.starts_with("HTTP/1.1 206 Partial Content"));
         assert_eq!(body.len(), 1024);
         assert_eq!(&body[4..8], b"ftyp");
+    }
+
+    #[test]
+    fn buffer_cache_evicts_oldest_items_and_tracks_total_bytes() {
+        let mut cache = BufferCache::new();
+        for i in 0..(MAX_BUFFER_ITEMS + 2) {
+            cache.put(format!("k{i}"), Arc::new(vec![i as u8; 1024]));
+        }
+        assert_eq!(cache.items.len(), MAX_BUFFER_ITEMS);
+        assert!(cache.get("k0").is_none());
+        assert!(cache.get("k1").is_none());
+        assert!(cache.get("k2").is_some());
+        assert_eq!(cache.total_bytes, MAX_BUFFER_ITEMS * 1024);
+
+        cache.put("k2".to_string(), Arc::new(vec![0u8; 2048]));
+        assert_eq!(cache.items.len(), MAX_BUFFER_ITEMS);
+        assert_eq!(cache.total_bytes, (MAX_BUFFER_ITEMS - 1) * 1024 + 2048);
+    }
+
+    #[tokio::test]
+    async fn in_flight_guard_wakes_followers_when_leader_ends_unexpectedly() {
+        let engine = test_engine();
+        let key = "1:2:720p".to_string();
+        let (tx, _) = broadcast::channel::<Result<EpisodeStream, String>>(8);
+        let mut rx = tx.subscribe();
+        engine
+            .in_flight_opens
+            .lock()
+            .unwrap()
+            .insert(key.clone(), tx.clone());
+        {
+            let _guard = InFlightOpenGuard {
+                engine: engine.clone(),
+                key: key.clone(),
+                tx: tx.clone(),
+                finished: false,
+            };
+            // Dropped without `finish()`, mimicking a cancelled/panicked leader task.
+        }
+        assert!(engine
+            .in_flight_opens
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_none());
+        let result = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("follower should be woken")
+            .expect("broadcast channel should yield a result");
+        assert!(matches!(result, Err(ref err) if err.contains("异常中断")));
+    }
+
+    #[tokio::test]
+    async fn follower_wait_times_out_instead_of_hanging() {
+        let (tx, mut rx) = broadcast::channel::<Result<EpisodeStream, String>>(8);
+        let result = wait_for_open(&mut rx, Duration::from_millis(30)).await;
+        assert!(matches!(result, Err(ref err) if err.contains("超时")));
+        drop(tx);
     }
 }

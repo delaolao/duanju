@@ -14,6 +14,16 @@ const MAX_KEEPALIVE_REQUESTS: usize = 200;
 const COALESCE_THRESHOLD: usize = 256 * 1024;
 const STREAM_WRITE_CHUNK: usize = 128 * 1024;
 
+struct ServerReadyGuard {
+    engine: Arc<HgEngine>,
+}
+
+impl Drop for ServerReadyGuard {
+    fn drop(&mut self) {
+        self.engine.set_server_ready(false);
+    }
+}
+
 pub async fn start_stream_server(engine: Arc<HgEngine>) -> Result<u16, String> {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
     let listener = TcpListener::bind(addr)
@@ -24,17 +34,31 @@ pub async fn start_stream_server(engine: Arc<HgEngine>) -> Result<u16, String> {
         .map_err(|e| format!("读取本地流媒体端口失败: {e}"))?
         .port();
 
+    let accept_engine = engine.clone();
     tokio::spawn(async move {
+        accept_engine.set_server_ready(true);
+        let _ready_guard = ServerReadyGuard {
+            engine: accept_engine.clone(),
+        };
+        let mut backoff = Duration::from_millis(100);
         loop {
             match listener.accept().await {
                 Ok((socket, _)) => {
+                    backoff = Duration::from_millis(100);
                     let _ = socket.set_nodelay(true);
-                    let eng = engine.clone();
+                    let conn_engine = accept_engine.clone();
                     tokio::spawn(async move {
-                        let _ = handle_connection(socket, eng).await;
+                        let _ = handle_connection(socket, conn_engine).await;
                     });
                 }
-                Err(_) => break,
+                Err(err) => {
+                    // A transient accept failure (e.g. EMFILE) must not silently kill
+                    // the loopback stream server while `status().ready` still reports
+                    // the bound port as healthy.
+                    eprintln!("[stream-server] accept failed: {err}");
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(2));
+                }
             }
         }
     });
@@ -357,5 +381,54 @@ async fn write_episode_range(
             }
             Ok(true)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_range_handles_full_partial_suffix_and_invalid_ranges() {
+        assert!(matches!(parse_range(None, 100), ByteRange::Full));
+        assert!(matches!(
+            parse_range(Some("bytes=0-9"), 100),
+            ByteRange::Partial(0, 9)
+        ));
+        assert!(matches!(
+            parse_range(Some("bytes=90-"), 100),
+            ByteRange::Partial(90, 99)
+        ));
+        assert!(matches!(
+            parse_range(Some("bytes=-10"), 100),
+            ByteRange::Partial(90, 99)
+        ));
+        assert!(matches!(
+            parse_range(Some("bytes=-1000"), 100),
+            ByteRange::Partial(0, 99)
+        ));
+        assert!(matches!(
+            parse_range(Some("bytes=50-500"), 100),
+            ByteRange::Partial(50, 99)
+        ));
+        assert!(matches!(
+            parse_range(Some("bytes=0-0"), 1),
+            ByteRange::Partial(0, 0)
+        ));
+
+        for bad in [
+            "bytes=100-",
+            "bytes=9-2",
+            "bytes=-0",
+            "bytes=abc-def",
+            "items=0-1",
+            "bytes=",
+        ] {
+            assert!(
+                matches!(parse_range(Some(bad), 100), ByteRange::Invalid),
+                "range {bad} should be invalid"
+            );
+        }
+        assert!(matches!(parse_range(Some("bytes=0-0"), 0), ByteRange::Invalid));
     }
 }

@@ -6,11 +6,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 pub const DEFAULT_WIDTH: f64 = 1280.0;
 pub const DEFAULT_HEIGHT: f64 = 820.0;
+pub const MIN_MAIN_WIDTH: f64 = 380.0;
+pub const MIN_MAIN_HEIGHT: f64 = 600.0;
 pub const MINI_WIDTH: f64 = 270.0;
 pub const MINI_HEIGHT: f64 = 480.0;
 pub const MINI_LAND_WIDTH: f64 = 480.0;
@@ -120,6 +122,7 @@ pub struct DesktopStateSnapshot {
     pub mini_landscape: bool,
     pub mini_autohide: bool,
     pub platform: String,
+    pub version: String,
 }
 
 #[derive(Debug, Clone)]
@@ -136,6 +139,7 @@ pub struct InnerState {
     pub mini_session_seq: u64,
     pub last_mini_progress: Option<MiniProgressUpdate>,
     pub normal_bounds: SavedBounds,
+    pub last_bounds_save: Option<Instant>,
 }
 
 pub struct AppState {
@@ -169,6 +173,7 @@ impl AppState {
                 mini_session_seq: 0,
                 last_mini_progress: None,
                 normal_bounds,
+                last_bounds_save: None,
             }),
             is_quitting: AtomicBool::new(false),
         }
@@ -183,6 +188,7 @@ impl AppState {
             mini_landscape: guard.mini_landscape,
             mini_autohide: guard.mini_autohide,
             platform: std::env::consts::OS.to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
 
@@ -198,6 +204,24 @@ impl AppState {
             if let Ok(json) = serde_json::to_string_pretty(&bounds) {
                 let _ = fs::write(path, json);
             }
+        }
+    }
+
+    /// Saves window bounds at most once per `min_interval`.
+    /// The final position is still persisted on close/exit by the callers of `save_bounds`.
+    pub fn save_bounds_throttled(&self, app: &AppHandle, min_interval: Duration) {
+        let due = {
+            let mut guard = self.inner.lock().unwrap();
+            match guard.last_bounds_save {
+                Some(previous) if previous.elapsed() < min_interval => false,
+                _ => {
+                    guard.last_bounds_save = Some(Instant::now());
+                    true
+                }
+            }
+        };
+        if due {
+            self.save_bounds(app);
         }
     }
 
@@ -235,11 +259,46 @@ fn preferences_file_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn sanitize_bounds(mut b: SavedBounds) -> SavedBounds {
-    if !b.width.is_finite() || b.width < 640.0 || b.width > 3840.0 {
+    if !b.width.is_finite() || b.width < MIN_MAIN_WIDTH || b.width > 3840.0 {
         b.width = DEFAULT_WIDTH;
     }
-    if !b.height.is_finite() || b.height < 520.0 || b.height > 2160.0 {
+    if !b.height.is_finite() || b.height < MIN_MAIN_HEIGHT || b.height > 2160.0 {
         b.height = DEFAULT_HEIGHT;
     }
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_bounds_accepts_supported_sizes_and_resets_invalid_ones() {
+        let min = sanitize_bounds(SavedBounds {
+            width: MIN_MAIN_WIDTH,
+            height: MIN_MAIN_HEIGHT,
+            x: Some(-120),
+            y: Some(48),
+        });
+        assert_eq!(min.width, MIN_MAIN_WIDTH);
+        assert_eq!(min.height, MIN_MAIN_HEIGHT);
+        assert_eq!(min.x, Some(-120));
+        assert_eq!(min.y, Some(48));
+
+        for invalid in [
+            (f64::NAN, DEFAULT_HEIGHT),
+            (f64::INFINITY, DEFAULT_HEIGHT),
+            (MIN_MAIN_WIDTH - 1.0, MIN_MAIN_HEIGHT - 1.0),
+            (3841.0, 2161.0),
+        ] {
+            let b = sanitize_bounds(SavedBounds {
+                width: invalid.0,
+                height: invalid.1,
+                x: None,
+                y: None,
+            });
+            assert_eq!(b.width, DEFAULT_WIDTH);
+            assert_eq!(b.height, DEFAULT_HEIGHT);
+        }
+    }
 }

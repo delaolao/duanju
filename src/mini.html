@@ -1337,8 +1337,10 @@
           syncButtons();
         }
 
+        let loadSeq = 0;
         async function loadSession(session) {
           if (!session || !session.series_id) return;
+          const seq = ++loadSeq;
           state.sessionId = Number(session.session_id) || state.sessionId;
           state.seriesId = String(session.series_id);
           state.seriesTitle = session.series_title || "短剧";
@@ -1363,14 +1365,17 @@
             setStatus(true, "正在拉取全集目录...", false);
             try {
               const data = await invoke("fetch_full_episodes", { seriesId: state.seriesId });
+              if (seq !== loadSeq) return;
               state.seriesTitle = data?.series_title || state.seriesTitle;
               state.episodes = Array.isArray(data?.episodes) ? data.episodes : [];
               if (!state.episodes.length) throw new Error("未获取到分集");
             } catch (err) {
+              if (seq !== loadSeq) return;
               setStatus(true, `拉取目录失败：${err?.message || err}`, true);
               return;
             }
           }
+          if (seq !== loadSeq) return;
 
           if (state.currentIndex >= state.episodes.length) {
             state.currentIndex = 0;

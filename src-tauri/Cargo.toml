@@ -1,6 +1,6 @@
 [package]
 name = "duanju"
-version = "0.2.0"
+version = "0.2.1"
 description = "duanju：精简、专注播放的跨平台短剧桌面客户端 (macOS & Windows)"
 authors = ["delaolao"]
 license = "GPL-3.0-only"

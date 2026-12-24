@@ -9,7 +9,7 @@ use hg::{
 };
 use state::{
     AppState, DesktopStateSnapshot, MiniProgressUpdate, MiniSession, MINI_HEIGHT, MINI_LAND_HEIGHT,
-    MINI_LAND_WIDTH, MINI_WIDTH,
+    MINI_LAND_WIDTH, MINI_WIDTH, MIN_MAIN_HEIGHT, MIN_MAIN_WIDTH,
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -138,23 +138,91 @@ fn show_and_focus_main(app: &AppHandle) {
 }
 
 fn capture_normal_bounds(win: &WebviewWindow, state: &AppState) {
-    let mut guard = state.inner.lock().unwrap();
     if win.is_minimized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
         return;
     }
     let scale = win.scale_factor().unwrap_or(1.0);
-    if let Ok(size) = win.inner_size() {
+    let size = win.inner_size().ok();
+    let position = win.outer_position().ok();
+    let mut guard = state.inner.lock().unwrap();
+    if let Some(size) = size {
         let logical_w = size.width as f64 / scale;
         let logical_h = size.height as f64 / scale;
-        if logical_w >= 640.0 && logical_h >= 520.0 {
+        if logical_w >= MIN_MAIN_WIDTH && logical_h >= MIN_MAIN_HEIGHT {
             guard.normal_bounds.width = logical_w;
             guard.normal_bounds.height = logical_h;
         }
     }
-    if let Ok(pos) = win.outer_position() {
+    if let Some(pos) = position {
         guard.normal_bounds.x = Some(pos.x);
         guard.normal_bounds.y = Some(pos.y);
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MonitorArea {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    scale: f64,
+}
+
+fn work_area_distance(x: i32, y: i32, monitor: MonitorArea) -> i64 {
+    let right = monitor.x.saturating_add(monitor.width);
+    let bottom = monitor.y.saturating_add(monitor.height);
+    let dx = if x < monitor.x {
+        monitor.x as i64 - x as i64
+    } else if x > right {
+        x as i64 - right as i64
+    } else {
+        0
+    };
+    let dy = if y < monitor.y {
+        monitor.y as i64 - y as i64
+    } else if y > bottom {
+        y as i64 - bottom as i64
+    } else {
+        0
+    };
+    dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
+}
+
+fn clamp_main_window_position(
+    saved_x: i32,
+    saved_y: i32,
+    logical_w: f64,
+    logical_h: f64,
+    monitors: &[MonitorArea],
+) -> (i32, i32) {
+    let Some(monitor) = monitors
+        .iter()
+        .copied()
+        .min_by_key(|monitor| work_area_distance(saved_x, saved_y, *monitor))
+    else {
+        return (saved_x, saved_y);
+    };
+    let scale = if monitor.scale.is_finite() && monitor.scale > 0.0 {
+        monitor.scale
+    } else {
+        1.0
+    };
+    let win_w = ((logical_w * scale).round() as i32).max(1);
+    let win_h = ((logical_h * scale).round() as i32).max(1);
+    let max_x = monitor
+        .x
+        .saturating_add(monitor.width)
+        .saturating_sub(win_w)
+        .max(monitor.x);
+    let max_y = monitor
+        .y
+        .saturating_add(monitor.height)
+        .saturating_sub(win_h)
+        .max(monitor.y);
+    (
+        saved_x.clamp(monitor.x, max_x),
+        saved_y.clamp(monitor.y, max_y),
+    )
 }
 
 fn apply_toggle_always_on_top(app: &AppHandle) -> Result<DesktopStateSnapshot, String> {
@@ -1074,7 +1142,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home_url))
         .title("短剧")
         .inner_size(bounds.width, bounds.height)
-        .min_inner_size(380.0, 600.0)
+        .min_inner_size(MIN_MAIN_WIDTH, MIN_MAIN_HEIGHT)
         .theme(Some(Theme::Dark))
         .additional_browser_args(BROWSER_ARGS)
         .initialization_script(INJECT_SCRIPT)
@@ -1108,6 +1176,25 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let window = builder.build()?;
 
     if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
+        let monitors: Vec<MonitorArea> = app
+            .available_monitors()
+            .map(|list| {
+                list.iter()
+                    .map(|monitor| {
+                        let area = monitor.work_area();
+                        MonitorArea {
+                            x: area.position.x,
+                            y: area.position.y,
+                            width: area.size.width as i32,
+                            height: area.size.height as i32,
+                            scale: monitor.scale_factor(),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (x, y) =
+            clamp_main_window_position(x, y, bounds.width, bounds.height, &monitors);
         let _ = window.set_position(PhysicalPosition::new(x, y));
     } else {
         let _ = window.center();
@@ -1131,6 +1218,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             let state = app_for_events.state::<AppState>();
             if let Some(win) = app_for_events.get_webview_window("main") {
                 capture_normal_bounds(&win, &state);
+                state.save_bounds_throttled(&app_for_events, Duration::from_millis(400));
             }
         }
         _ => {}
@@ -1205,4 +1293,79 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_main_window_position_keeps_in_bounds_position() {
+        let monitors = [MonitorArea {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+            scale: 1.0,
+        }];
+        assert_eq!(
+            clamp_main_window_position(100, 80, 1280.0, 820.0, &monitors),
+            (100, 80)
+        );
+    }
+
+    #[test]
+    fn clamp_main_window_position_moves_offscreen_position_into_nearest_monitor() {
+        let monitors = [
+            MonitorArea {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+                scale: 1.0,
+            },
+            MonitorArea {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1040,
+                scale: 1.0,
+            },
+        ];
+        assert_eq!(
+            clamp_main_window_position(-5000, 3000, 1280.0, 820.0, &monitors),
+            (0, 220)
+        );
+        assert_eq!(
+            clamp_main_window_position(5000, 500, 1280.0, 820.0, &monitors),
+            (2560, 220)
+        );
+    }
+
+    #[test]
+    fn clamp_main_window_position_respects_monitor_scale() {
+        let monitors = [MonitorArea {
+            x: 100,
+            y: 50,
+            width: 2000,
+            height: 1400,
+            scale: 2.0,
+        }];
+        assert_eq!(
+            clamp_main_window_position(5000, 5000, 500.0, 500.0, &monitors),
+            (1100, 450)
+        );
+        // The scaled window is larger than a small work area; it anchors at the area origin.
+        let small = [MonitorArea {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+            scale: 2.0,
+        }];
+        assert_eq!(
+            clamp_main_window_position(400, 300, 1280.0, 820.0, &small),
+            (0, 0)
+        );
+    }
 }
