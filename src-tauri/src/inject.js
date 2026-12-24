@@ -21,7 +21,7 @@
       ? window.matchMedia("(prefers-color-scheme: dark)")
       : null;
   const REPO_URL = "https://github.com/delaolao/duanju";
-  const APP_VERSION_FALLBACK = "0.2.2";
+  const APP_VERSION_FALLBACK = "0.2.3";
 
   function readThemePref() {
     try {

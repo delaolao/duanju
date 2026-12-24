@@ -50,6 +50,8 @@ const ALLOWED_MEDIA_DOMAINS: &[&str] = &[
     "fqnovelvod.com",
     "douyinvod.com",
     "bdcgslb.com",
+    "smtcdns.com",
+    "vegslb.com",
 ];
 const ALLOWED_API_DOMAINS: &[&str] = &["fqnovel.com", "snssdk.com", "douyin.com", "bytedance.com"];
 const MAX_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -633,13 +635,21 @@ fn build_video_tab_request(
     let params = vec![
         ("aid".into(), "8662".into()),
         ("app_name".into(), "novelread".into()),
-        ("version_code".into(), "74332".into()),
-        ("version_name".into(), "7.4.3.32".into()),
-        ("channel".into(), "vivo_8662_64".into()),
+        ("version_code".into(), "74732".into()),
+        ("version_name".into(), "7.4.7.32".into()),
+        ("update_version_code".into(), "74732".into()),
+        ("manifest_version_code".into(), "74732".into()),
+        ("os".into(), "android".into()),
+        ("ssmix".into(), "a".into()),
+        ("channel".into(), "update_64".into()),
         ("device_platform".into(), "android".into()),
-        ("device_type".into(), "PGT-AN10".into()),
-        ("os_version".into(), "12".into()),
-        ("update_version_code".into(), "74332".into()),
+        ("device_type".into(), "25053RT47C".into()),
+        ("device_brand".into(), "Redmi".into()),
+        ("os_version".into(), "16".into()),
+        ("os_api".into(), "36".into()),
+        ("ac".into(), "wifi".into()),
+        ("language".into(), "zh".into()),
+        ("host_abi".into(), "arm64-v8a".into()),
         ("iid".into(), identity.iid.clone()),
         ("cdid".into(), identity.cdid.clone()),
         ("device_id".into(), identity.device_id.clone()),
@@ -656,33 +666,61 @@ fn build_video_tab_request(
         ("source".into(), "0".into()),
         ("from_video_id".into(), String::new()),
     ];
-    build_player_signed(&base, params, None, "GET", identity.user_agent("74332"))
+    build_v5_signed(
+        &base,
+        params,
+        None,
+        "GET",
+        "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)".to_string(),
+        369,
+    )
+    .expect("V5 video_tab signing should select a ticket within bounded retries")
 }
 
 fn build_preload_request(identity: &DeviceIdentity, vid: &str) -> Result<SignedRequest, String> {
+    // Current Android app protocol (7.4.7.32). The old batch preload endpoint
+    // can return HTTP 200 with an empty body even for an authenticated device.
     let payload = json!({
-        "biz_param": {
-            "detail_page_version": 0,
-            "device_level": 2,
-            "disable_digg_stat": false,
-            "disable_video_relate_book": false,
-            "need_all_video_definition": true,
-            "need_mp4_align": false,
-            "use_os_player": false,
-            "use_server_dns": false,
-            "video_platform": 1024,
-        },
-        "mixed_video_id_map": { "1004": [vid] },
-        "dr_scene": "preload",
+        "video_id": vid,
+        "video_id_type": 0,
+        "device_level": 4,
+        "need_all_video_definition": true,
+        "need_mp4_align": false,
+        "use_os_player": false,
+        "video_platform": 1024,
+        "source": 4,
+        "from_video_id": "",
     });
     let body = gzip_bytes(&serde_json::to_vec(&payload).map_err(|e| e.to_string())?)?;
+    let params = vec![
+        ("aid".into(), "8662".into()),
+        ("app_name".into(), "novelread".into()),
+        ("version_code".into(), "74732".into()),
+        ("version_name".into(), "7.4.7.32".into()),
+        ("update_version_code".into(), "74732".into()),
+        ("manifest_version_code".into(), "74732".into()),
+        ("os".into(), "android".into()),
+        ("ssmix".into(), "a".into()),
+        ("channel".into(), "update_64".into()),
+        ("device_platform".into(), "android".into()),
+        ("device_type".into(), "25053RT47C".into()),
+        ("device_brand".into(), "Redmi".into()),
+        ("os_version".into(), "16".into()),
+        ("os_api".into(), "36".into()),
+        ("ac".into(), "wifi".into()),
+        ("language".into(), "zh".into()),
+        ("host_abi".into(), "arm64-v8a".into()),
+        ("iid".into(), identity.iid.clone()),
+        ("cdid".into(), identity.cdid.clone()),
+        ("device_id".into(), identity.device_id.clone()),
+    ];
     build_v5_signed(
-        "https://reading.snssdk.com/novel/player/multi_video_model/preload/v1",
-        detail_params(identity),
+        "https://reading.snssdk.com/novel/player/video_model/v1/",
+        params,
         Some(body),
         "POST",
-        identity.user_agent("74532"),
-        312,
+        "okhttp/4.12.0".to_string(),
+        369,
     )
 }
 
@@ -692,42 +730,46 @@ fn build_player_v5_request(
     host: &str,
 ) -> Result<SignedRequest, String> {
     let payload = json!({
-        "biz_param": {
-            "detail_page_version": 0,
-            "device_level": 3,
-            "disable_digg_stat": false,
-            "from_video_id": "",
-            "need_all_video_definition": true,
-            "need_mp4_align": false,
-            "source": 9,
-            "use_os_player": false,
-            "use_server_dns": false,
-            "video_platform": 3,
-        },
-        "mixed_video_id_map": { "1004": [vid] },
+        "video_id": vid,
+        "video_id_type": 0,
+        "device_level": 4,
+        "need_all_video_definition": true,
+        "need_mp4_align": false,
+        "use_os_player": false,
+        "video_platform": 1024,
+        "source": 4,
+        "from_video_id": "",
     });
     let body = gzip_bytes(&serde_json::to_vec(&payload).map_err(|e| e.to_string())?)?;
     let params = vec![
         ("aid".into(), "8662".into()),
         ("app_name".into(), "novelread".into()),
-        ("version_code".into(), "74332".into()),
-        ("version_name".into(), "7.4.3.32".into()),
-        ("channel".into(), "vivo_8662_64".into()),
+        ("version_code".into(), "74732".into()),
+        ("version_name".into(), "7.4.7.32".into()),
+        ("update_version_code".into(), "74732".into()),
+        ("manifest_version_code".into(), "74732".into()),
+        ("os".into(), "android".into()),
+        ("ssmix".into(), "a".into()),
+        ("channel".into(), "update_64".into()),
         ("device_platform".into(), "android".into()),
-        ("device_type".into(), "PGT-AN10".into()),
-        ("os_version".into(), "12".into()),
-        ("update_version_code".into(), "74332".into()),
+        ("device_type".into(), "25053RT47C".into()),
+        ("device_brand".into(), "Redmi".into()),
+        ("os_version".into(), "16".into()),
+        ("os_api".into(), "36".into()),
+        ("ac".into(), "wifi".into()),
+        ("language".into(), "zh".into()),
+        ("host_abi".into(), "arm64-v8a".into()),
         ("iid".into(), identity.iid.clone()),
         ("cdid".into(), identity.cdid.clone()),
         ("device_id".into(), identity.device_id.clone()),
     ];
     build_v5_signed(
-        &format!("https://{host}/novel/player/multi_video_model/player/v1"),
+        &format!("https://{host}/novel/player/video_model/v1/"),
         params,
         Some(body),
         "POST",
-        identity.user_agent("74332"),
-        377,
+        "okhttp/4.12.0".to_string(),
+        369,
     )
 }
 
@@ -1212,6 +1254,8 @@ mod tests {
             "https://cdn.fqnovelvod.com/asset.mp4",
             "https://cdn.qznovelvod.com/video.mp4",
             "https://1aaa.example.bdcgslb.com/asset.mp4",
+            "https://547f78157655e99c.v.smtcdns.com/video.mp4",
+            "https://1ebbadc3949ba59abxmznuihhmyyexq3maqqwrtkjva.vegslb.com/video.mp4",
         ] {
             assert!(is_allowed_outbound_url(&Url::parse(ok).unwrap()), "should allow {ok}");
         }
@@ -1223,6 +1267,7 @@ mod tests {
             "https://reading.snssdk.com:8443/video",
             "https://evilfqnovel.com/video",
             "https://fqnovel.com.evil.example/video",
+            "https://smtcdns.com.evil.example/video",
             "file:///etc/passwd",
         ] {
             assert!(!is_allowed_outbound_url(&Url::parse(bad).unwrap()), "should reject {bad}");

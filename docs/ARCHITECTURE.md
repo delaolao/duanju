@@ -28,8 +28,8 @@ Rust 后端（src-tauri/src）
 ## 播放数据流
 
 1. 注入脚本在推荐流检测剧集 ID，按 `U` 调用 `resolve_episode_stream` 或预热接口。
-2. Rust `HgEngine` 注册/复用一个运行期匿名设备，通过多个官方边缘路由获取剧集目录和播放模型。
-3. `api.rs` 校验媒体 URL：HTTPS、443、无 userinfo、域名在媒资白名单（含实际 CDN 重定向域名 `bdcgslb.com`）；备用 API 另用可信域名白名单。共享 `reqwest` 客户端只跟随允许列表内的重定向，最多 5 跳。
+2. Rust `HgEngine` 注册/复用一个运行期匿名设备，通过多个官方边缘路由获取剧集目录和播放模型；v0.2.3 起使用 App `7.4.7.32` V5 协议（`field21=369`、完整设备信封），主路径是 `video_tab`，再回退到现代单集模型 POST。详情见 [PLAYBACK_PROTOCOL.md](PLAYBACK_PROTOCOL.md)。
+3. `api.rs` 校验媒体 URL：HTTPS、443、无 userinfo、域名在媒资白名单（含实际 CDN 重定向域名 `bdcgslb.com`、`smtcdns.com`、`vegslb.com`）；备用 API 另用可信域名白名单。共享 `reqwest` 客户端只跟随允许列表内的重定向，最多 5 跳。
 4. 首块 256KB `Range` 探测判断普通 200、206、fast-start 加密 MP4 或需整文件回退；响应采用有界流式读取。
 5. 未加密媒体直接渐进缓存；CENC 媒体按 sample 表构建解密计划，AES-128-CTR 解密后移除 `sinf/senc/saiz/saio` 等保护元数据并修正 `stco/co64`。
 6. 已解密数据经 `stream_server.rs` 的本地 Range HTTP 服务交给 WebView `<video>`；每进程随机 token 校验请求。

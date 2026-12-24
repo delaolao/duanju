@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // V5 Medusa/Helios playback signing ported from hongguo-drama/src/native/playback-v5.js.
+// Current-app device envelope and field21 wire value updated from GPL-3.0-only
+// N3urda/hongguoTV kotlin-tv Signer.kt / V5Constants.kt (0.16.37).
 
 use super::sm3::sm3;
 use base64::{engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD}, Engine as _};
@@ -87,6 +89,17 @@ fn process_started_ms() -> i64 {
     })
 }
 
+fn device_token() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    TOKEN.get_or_init(|| {
+        let nonce = process_nonce();
+        let mut token = String::with_capacity(25);
+        token.push('A');
+        token.extend(nonce.chars().take(24));
+        token
+    })
+}
+
 fn random32() -> u32 {
     let mut b = [0u8; 4];
     rand::thread_rng().fill_bytes(&mut b);
@@ -111,6 +124,7 @@ fn write_varint64(out: &mut Vec<u8>, mut n: u64) {
 enum Field<'a> {
     Sint(u64, i64),
     Bytes(u64, &'a [u8]),
+    FloatZero(u64),
 }
 
 fn encode_proto(fields: &[Field<'_>]) -> Vec<u8> {
@@ -132,6 +146,10 @@ fn encode_proto(fields: &[Field<'_>]) -> Vec<u8> {
                     write_varint64(&mut out, bytes.len() as u64);
                     out.extend_from_slice(bytes);
                 }
+            }
+            Field::FloatZero(tag) => {
+                write_varint64(&mut out, tag * 8 + 5);
+                out.extend_from_slice(&0f32.to_le_bytes());
             }
         }
     }
@@ -446,43 +464,87 @@ fn medusa(
     r_msg: u32,
     nonce: u32,
     r_pack: u32,
-    proc_nonce: &str,
+    _proc_nonce: &str,
     proc_started: i64,
 ) -> String {
     let flags = [0u8; 8];
     let device_id = who.get("device_id").copied().unwrap_or("");
-    let os_version = who.get("os_version").copied().unwrap_or("12");
-    let device_type = who.get("device_type").copied().unwrap_or("PGT-AN10");
+    let os_version = who.get("os_version").copied().unwrap_or("16");
+    let device_type = who.get("device_type").copied().unwrap_or("25053RT47C");
+    let device_brand = who.get("device_brand").copied().unwrap_or("Redmi");
     let channel = who.get("channel").copied().unwrap_or("update_64");
-    let version_name = who.get("version_name").copied().unwrap_or("7.4.3.32");
+    let version_name = who.get("version_name").copied().unwrap_or("7.4.7.32");
+    let env_launch = 100 + (random32() % 21) as i64;
+    let env_pid = 10001 + (random32() % 2000) as i64;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(proc_started);
 
+    // 7.4.7.32 current-app device envelope. Older shortened envelopes are
+    // rejected by the playback service with HTTP 200 and an empty body.
     let device = encode_proto(&[
         Field::Sint(1, 1),
         Field::Sint(2, 2),
         Field::Bytes(3, b"8662"),
         Field::Bytes(4, device_id.as_bytes()),
-        Field::Bytes(5, proc_nonce.as_bytes()),
+        Field::Bytes(5, device_token().as_bytes()),
         Field::Bytes(6, b"!noperm!"),
+        Field::Sint(7, -888888),
+        Field::Sint(8, -888888),
+        Field::Sint(9, 3),
+        Field::Sint(10, -888888),
+        Field::Bytes(11, b"!notset!"),
         Field::Bytes(12, b"Asia/Shanghai,8"),
         Field::Bytes(13, b"zh_CN"),
+        Field::Sint(14, 4),
+        Field::FloatZero(16),
+        Field::FloatZero(17),
+        Field::FloatZero(18),
+        Field::FloatZero(19),
+        Field::FloatZero(20),
+        Field::FloatZero(21),
         Field::Bytes(22, os_version.as_bytes()),
+        Field::Sint(23, 41),
+        Field::Sint(24, 36),
         Field::Sint(25, proc_started),
+        Field::Sint(26, proc_started),
+        Field::Sint(27, proc_started),
+        Field::Sint(28, now_ms),
+        Field::Sint(29, -1),
         Field::Bytes(30, device_type.as_bytes()),
-        Field::Bytes(31, b"HONOR"),
+        Field::Bytes(31, device_brand.as_bytes()),
         Field::Bytes(32, device_type.as_bytes()),
-        Field::Bytes(34, b"HONOR"),
+        Field::Bytes(33, device_type.as_bytes()),
+        Field::Bytes(34, device_brand.as_bytes()),
+        Field::Bytes(35, device_brand.as_bytes()),
+        Field::Bytes(36, device_brand.as_bytes()),
+        Field::Sint(38, 31),
     ]);
     let env = encode_proto(&[
+        Field::Sint(1, env_launch),
+        Field::Sint(2, 247235599),
+        Field::Sint(3, 247235596),
+        Field::Sint(5, 7),
         Field::Bytes(6, b"v04.10.03.04-bugfix"),
+        Field::Sint(7, env_pid),
         Field::Bytes(8, channel.as_bytes()),
         Field::Bytes(12, &device),
+        Field::Bytes(
+            13,
+            &encode_proto(&[
+                Field::Sint(1, ts as i64),
+                Field::Sint(2, -2),
+                Field::Sint(4, 200),
+            ]),
+        ),
         Field::Bytes(14, version_name.as_bytes()),
     ]);
     let nested15 = encode_proto(&[
-        Field::Sint(1, 1),
-        Field::Sint(2, 1),
-        Field::Sint(3, 1),
-        Field::Sint(5, 1),
+        Field::Sint(1, 305),
+        Field::Sint(2, 4),
+        Field::Sint(3, 694367),
+        Field::Sint(5, 1621072674),
     ]);
     let message = encode_proto(&[
         Field::Bytes(1, &MAGIC),
@@ -499,6 +561,7 @@ fn medusa(
         Field::Bytes(13, f13),
         Field::Bytes(14, &query[..6]),
         Field::Bytes(15, &nested15),
+        Field::Bytes(16, device_token().as_bytes()),
         Field::Sint(17, ts as i64),
         Field::Bytes(20, b"none"),
         Field::Sint(21, field21),
@@ -733,5 +796,9 @@ mod tests {
         assert!(signed.headers.contains_key("x-medusa"));
         assert!(signed.headers.contains_key("x-helios"));
         assert!(signed.headers.contains_key("x-khronos"));
+        let token = device_token();
+        assert_eq!(token.len(), 25);
+        assert!(token.starts_with('A'));
+        assert!(token[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
     }
 }

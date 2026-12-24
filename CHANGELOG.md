@@ -2,6 +2,26 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构，版本号采用语义化版本。
 
+## [0.2.3] - 2026-12-24
+
+### Fixed
+
+- **恢复真实片源获取，修复内置播放器全部 `EMPTY_RESPONSE`**：红果 App 播放接口已拒绝旧签名并返回 HTTP 200 空正文；升级到当前 Android App `7.4.7.32` 请求档案、V5 Medusa `field21=369`、完整设备信封及 25 位 `A` 前缀进程 token。
+- **恢复 `video_tab` 取流路径**：改为 `update_64` 设备档案与完整 V5 签名；实测返回约 22 KB 播放模型，并成功播放 1080×1920 HEVC 真实视频。
+- **更新现代单集模型回退**：`preload` / `player` 回退统一为当前 App 的扁平 JSON、gzip 与 V5 `field21=369` 请求，支持 `reading.snssdk.com` 及备用边缘主机。
+- **补齐 CDN 重定向白名单**：加入实测需要的 `*.smtcdns.com`、`*.vegslb.com`，避免真实媒体地址在 302 后被误拦。
+
+### Tests
+
+- 扩充 V5 单元断言：覆盖 25 位进程设备 token 格式、当前信封签名生成及 CDN 白名单边界。
+- Rust 测试共 22 项：**21 通过、0 失败、1 项真实上游测试按需 ignored**。
+- 真实运行回归：连续两集取得真实流；第一集 1080×1920 HEVC 播放时间持续推进，第二集切集后 `readyState=3` 并继续播放。
+
+### Documentation
+
+- 新增 [docs/PLAYBACK_PROTOCOL.md](docs/PLAYBACK_PROTOCOL.md)，记录故障现象、根因、当前 V5 请求链路、安全边界与后续维护/验收步骤。
+- 同步更新 README、架构说明、隐私说明与内部需求记录。
+
 ## [0.2.2] - 2026-12-24
 
 ### Changed

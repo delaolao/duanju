@@ -4,13 +4,15 @@
 
 **duanju** 是一个精简、专注播放体验的跨平台短剧桌面客户端，基于 Tauri 2、Rust 与系统 WebView 构建。
 
+当前版本：**v0.2.3** · [更新日志](CHANGELOG.md) · [GitHub Releases](https://github.com/delaolao/duanju/releases) · [取流协议与排障](docs/PLAYBACK_PROTOCOL.md)
+
 > **非官方声明**：duanju 是独立的开源技术项目，与红果短剧及其运营主体不存在隶属、合作、代言或授权关系。“红果短剧”等第三方名称仅用于说明兼容对象。
 
 ## 功能特性
 
 - **轻量原生架构**：复用 macOS WKWebView / Windows WebView2，无需捆绑 Chromium，安装包与内存占用较小。
 - **内置全集播放器**：自动接管官网短剧页面，或在推荐流按 `U` 进入。支持完整选集、自动连播、后续分集预取、画质切换（`自动` / `360P`–`1080P`）以及 `0.75×`–`3×` 倍速。
-- **多路由片源解析**：Rust 侧使用匿名设备身份取流；对仅返回 ByteVC2 的分集，在 `video_tab`、`preload`、`player/v1`、`use_os_player=1` 与 `fallback_api` 之间回退，优先获取 WebView 可硬解的 H.264 / HEVC。Windows 的 `自动` 画质会优先选择可用的最佳 H.264 档位。
+- **多路由片源解析**：Rust 侧使用运行期匿名设备身份与当前 App `7.4.7.32` V5 协议取流；主路径为 `video_tab` GET，回退到现代单集模型 POST 与可信 `fallback_api`，优先获取 WebView 可硬解的 H.264 / HEVC。Windows 的 `自动` 画质会优先选择可用的最佳 H.264 档位。协议细节、域名边界和排障步骤见 [docs/PLAYBACK_PROTOCOL.md](docs/PLAYBACK_PROTOCOL.md)。
 - **渐进解密与本地流代理**：支持 AES-128-CTR CENC MP4 完整/渐进解密，通过仅监听 `127.0.0.1` 的带随机 token 的 Range 服务提供给播放器。
 - **独立小窗播放**：支持默认置顶、竖屏/横屏方向切换（`R`）、进度回传；可选“移开自动隐藏”（默认关闭，偏好会持久化）。
 - **全局快捷键**：老板键隐藏并暂停静音、一键小窗、一键置顶。
@@ -107,6 +109,7 @@ duanju 没有项目方服务器，也不内置统计、遥测或云同步。详�
 ## 已知限制
 
 - 项目依赖第三方网页与 App 接口的当前结构；上游改版、风控或接口字段变化可能导致净化规则或播放链路暂时失效。
+- v0.2.3 已恢复 2026-12-24 的 App `7.4.7.32` 播放取源；若之后再次出现 `EMPTY_RESPONSE`，请先按 [取流排障说明](docs/PLAYBACK_PROTOCOL.md#下次取流再次失效时) 区分接口变化与本地网络问题。
 - 系统 WebView 不支持 ByteVC2；Windows 播放 HEVC 依赖系统/硬件解码能力，因此自动模式优先 H.264。个别分集若上游无兼容片源会返回 `NO_COMPATIBLE_SOURCE`。
 - 当前未提供 Linux 安装包；macOS 构建配置保留，但发布签名/公证与双平台实机回归需在对应环境执行。
 - 自动化测试集中在 Rust 解析/签名/解密模块；官网 DOM 净化规则和窗口交互仍主要依赖人工与运行级回归。

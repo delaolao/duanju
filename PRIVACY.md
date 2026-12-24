@@ -24,7 +24,7 @@ duanju 不收集真实姓名、手机号、通讯录、定位、设备硬件指�
 
 - `https://hongguoduanju.com/` 及其子域、静态资源/CDN：加载官网页面与站内内容。
 - 字节系 App API 域名（如 `*.fqnovel.com`、`*.snssdk.com`）：匿名设备注册、剧集目录、播放地址与备用片源请求。
-- 允许列表内的媒体 CDN 域名（`qznovelvod.com`、`fqnovelvod.com`、`douyinvod.com`，以及其重定向到的 `bdcgslb.com` 子域）：下载用于本地解密播放的媒体分片。
+- 允许列表内的媒体 CDN 域名（`qznovelvod.com`、`fqnovelvod.com`、`douyinvod.com`，以及其重定向到的 `bdcgslb.com`、`smtcdns.com`、`vegslb.com` 子域）：下载用于本地解密播放的媒体分片。
 - 系统浏览器打开外部链接时，目标地址由用户点击或官网决定，并交由操作系统默认浏览器处理。
 
 内置播放器请求使用运行时生成的匿名设备/安装标识，不携带官网登录 cookie。第三方服务仍会按其自身隐私政策处理 IP 地址、请求头及匿名标识；这些处理不受本项目控制。
