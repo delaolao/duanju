@@ -83,6 +83,83 @@ fn open_web_url_external(app: &AppHandle, url: &Url) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+#[allow(dead_code)]
+fn theme_from_name(name: &str) -> Option<Theme> {
+    match name {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn colorref(rgb: u32) -> u32 {
+    ((rgb & 0x00ff_0000) >> 16) | (rgb & 0x0000_ff00) | ((rgb & 0x0000_00ff) << 16)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_caption_theme(win: &WebviewWindow, light: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+
+    let Ok(hwnd) = win.hwnd() else {
+        return;
+    };
+    // Colors mirror the in-app palette (RGB values are converted to COLORREF).
+    let (caption_rgb, text_rgb, border_rgb) = if light {
+        (0x00f6_f7eeu32, 0x001c_2616u32, 0x00c9_d2bdu32)
+    } else {
+        (0x0012_1c15u32, 0x00e8_f0deu32, 0x0033_432cu32)
+    };
+    let caption = colorref(caption_rgb);
+    let text = colorref(text_rgb);
+    let border = colorref(border_rgb);
+    let dark_mode: u32 = if light { 0 } else { 1 };
+    let size = std::mem::size_of::<u32>() as u32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_mode as *const u32 as *const std::ffi::c_void,
+            size,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &caption as *const u32 as *const std::ffi::c_void,
+            size,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &text as *const u32 as *const std::ffi::c_void,
+            size,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const u32 as *const std::ffi::c_void,
+            size,
+        );
+    }
+}
+
+fn apply_window_theme(win: &WebviewWindow, theme: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        // Apply everything synchronously through DWM. Tauri's `set_theme` queues
+        // an event-loop update that can reset the custom caption colors after
+        // they are written.
+        apply_windows_caption_theme(win, theme == "light");
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = win.set_theme(theme_from_name(theme));
+    }
+}
+
 fn sync_frontend_state(app: &AppHandle, snapshot: &DesktopStateSnapshot) {
     if let Some(tray) = app.try_state::<TrayHandles>() {
         let _ = tray.pin_item.set_checked(snapshot.always_on_top);
@@ -744,6 +821,23 @@ fn get_desktop_state(state: tauri::State<'_, AppState>) -> DesktopStateSnapshot 
 }
 
 #[tauri::command]
+fn set_window_theme(app: AppHandle, theme: String) -> Result<(), String> {
+    let normalized = match theme.as_str() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => return Err("无效的主题".to_string()),
+    };
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+    apply_window_theme(&win, normalized);
+    let state = app.state::<AppState>();
+    state.set_window_theme(normalized);
+    state.save_preferences(&app);
+    Ok(())
+}
+
+#[tauri::command]
 fn toggle_always_on_top(app: AppHandle) -> Result<DesktopStateSnapshot, String> {
     apply_toggle_always_on_top(&app)
 }
@@ -1133,7 +1227,16 @@ fn setup_global_shortcuts(app: &AppHandle) {
 fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let state = app.state::<AppState>();
     let bounds = state.inner.lock().unwrap().normal_bounds.clone();
+    let initial_theme = state.window_theme();
     let home_url: Url = HOME_URL.parse().expect("valid home url");
+
+    // On Windows keep the window/WebView theme on "system" so `prefers-color-scheme`
+    // stays truthful for the in-app "system" option; the native title bar is colored
+    // directly through DWM after creation.
+    #[cfg(target_os = "windows")]
+    let builder_theme = None;
+    #[cfg(not(target_os = "windows"))]
+    let builder_theme = initial_theme.as_deref().and_then(theme_from_name);
 
     let app_for_nav = app.clone();
     let app_for_new = app.clone();
@@ -1143,7 +1246,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .title("短剧")
         .inner_size(bounds.width, bounds.height)
         .min_inner_size(MIN_MAIN_WIDTH, MIN_MAIN_HEIGHT)
-        .theme(Some(Theme::Dark))
+        .theme(builder_theme)
         .additional_browser_args(BROWSER_ARGS)
         .initialization_script(INJECT_SCRIPT)
         .on_navigation(move |url| {
@@ -1174,6 +1277,13 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
 
     let window = builder.build()?;
+    let resolved_theme = initial_theme
+        .filter(|theme| matches!(theme.as_str(), "light" | "dark"))
+        .unwrap_or_else(|| match window.theme() {
+            Ok(Theme::Light) => "light".to_string(),
+            _ => "dark".to_string(),
+        });
+    apply_window_theme(&window, &resolved_theme);
 
     if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
         let monitors: Vec<MonitorArea> = app
@@ -1234,6 +1344,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_desktop_state,
+            set_window_theme,
             toggle_always_on_top,
             toggle_mini_mode,
             open_mini_player,
@@ -1367,5 +1478,20 @@ mod tests {
             clamp_main_window_position(400, 300, 1280.0, 820.0, &small),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn theme_names_map_to_light_and_dark() {
+        assert!(matches!(theme_from_name("light"), Some(Theme::Light)));
+        assert!(matches!(theme_from_name("dark"), Some(Theme::Dark)));
+        assert!(theme_from_name("system").is_none());
+        assert!(theme_from_name("").is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn colorref_converts_rgb_to_windows_byte_order() {
+        assert_eq!(colorref(0x00f6_f7ee), 0x00ee_f7f6);
+        assert_eq!(colorref(0x0012_1c15), 0x0015_1c12);
     }
 }

@@ -12,6 +12,7 @@
   "permissions": [
     "core:window:allow-start-dragging",
     "allow-get-desktop-state",
+    "allow-set-window-theme",
     "allow-toggle-always-on-top",
     "allow-toggle-mini-mode",
     "allow-open-mini-player",

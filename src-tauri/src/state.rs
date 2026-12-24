@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 pub const DEFAULT_WIDTH: f64 = 1280.0;
-pub const DEFAULT_HEIGHT: f64 = 820.0;
+pub const DEFAULT_HEIGHT: f64 = 720.0;
 pub const MIN_MAIN_WIDTH: f64 = 380.0;
 pub const MIN_MAIN_HEIGHT: f64 = 600.0;
 pub const MINI_WIDTH: f64 = 270.0;
 pub const MINI_HEIGHT: f64 = 480.0;
 pub const MINI_LAND_WIDTH: f64 = 480.0;
 pub const MINI_LAND_HEIGHT: f64 = 270.0;
+const BOUNDS_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedBounds {
@@ -24,12 +25,16 @@ pub struct SavedBounds {
     pub height: f64,
     pub x: Option<i32>,
     pub y: Option<i32>,
+    #[serde(default)]
+    pub bounds_version: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Preferences {
     #[serde(default)]
     mini_autohide: bool,
+    #[serde(default)]
+    window_theme: Option<String>,
 }
 
 impl Default for SavedBounds {
@@ -39,6 +44,7 @@ impl Default for SavedBounds {
             height: DEFAULT_HEIGHT,
             x: None,
             y: None,
+            bounds_version: BOUNDS_VERSION,
         }
     }
 }
@@ -140,6 +146,7 @@ pub struct InnerState {
     pub last_mini_progress: Option<MiniProgressUpdate>,
     pub normal_bounds: SavedBounds,
     pub last_bounds_save: Option<Instant>,
+    pub window_theme: Option<String>,
 }
 
 pub struct AppState {
@@ -174,6 +181,7 @@ impl AppState {
                 last_mini_progress: None,
                 normal_bounds,
                 last_bounds_save: None,
+                window_theme: preferences.window_theme.clone(),
             }),
             is_quitting: AtomicBool::new(false),
         }
@@ -230,6 +238,7 @@ impl AppState {
             let guard = self.inner.lock().unwrap();
             Preferences {
                 mini_autohide: guard.mini_autohide,
+                window_theme: guard.window_theme.clone(),
             }
         };
         let Some(path) = preferences_file_path(app) else {
@@ -241,6 +250,14 @@ impl AppState {
         if let Ok(json) = serde_json::to_string_pretty(&preferences) {
             let _ = fs::write(path, json);
         }
+    }
+
+    pub fn window_theme(&self) -> Option<String> {
+        self.inner.lock().unwrap().window_theme.clone()
+    }
+
+    pub fn set_window_theme(&self, theme: &str) {
+        self.inner.lock().unwrap().window_theme = Some(theme.to_string());
     }
 }
 
@@ -259,6 +276,13 @@ fn preferences_file_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn sanitize_bounds(mut b: SavedBounds) -> SavedBounds {
+    if b.bounds_version < BOUNDS_VERSION {
+        // One-time migration: prefer the new 16:9 default size for existing
+        // installs while keeping the last known window position.
+        b.width = DEFAULT_WIDTH;
+        b.height = DEFAULT_HEIGHT;
+        b.bounds_version = BOUNDS_VERSION;
+    }
     if !b.width.is_finite() || b.width < MIN_MAIN_WIDTH || b.width > 3840.0 {
         b.width = DEFAULT_WIDTH;
     }
@@ -279,6 +303,7 @@ mod tests {
             height: MIN_MAIN_HEIGHT,
             x: Some(-120),
             y: Some(48),
+            bounds_version: BOUNDS_VERSION,
         });
         assert_eq!(min.width, MIN_MAIN_WIDTH);
         assert_eq!(min.height, MIN_MAIN_HEIGHT);
@@ -296,9 +321,49 @@ mod tests {
                 height: invalid.1,
                 x: None,
                 y: None,
+                bounds_version: BOUNDS_VERSION,
             });
             assert_eq!(b.width, DEFAULT_WIDTH);
             assert_eq!(b.height, DEFAULT_HEIGHT);
         }
+    }
+
+    #[test]
+    fn legacy_bounds_migrate_once_to_16_9_default_size() {
+        let migrated = sanitize_bounds(SavedBounds {
+            width: 1514.0,
+            height: 825.0,
+            x: Some(10),
+            y: Some(20),
+            bounds_version: 0,
+        });
+        assert_eq!(migrated.width, DEFAULT_WIDTH);
+        assert_eq!(migrated.height, DEFAULT_HEIGHT);
+        assert_eq!(migrated.width / migrated.height, 16.0 / 9.0);
+        assert_eq!(migrated.x, Some(10));
+        assert_eq!(migrated.y, Some(20));
+        assert_eq!(migrated.bounds_version, BOUNDS_VERSION);
+
+        let kept = sanitize_bounds(SavedBounds {
+            width: 1000.0,
+            height: 640.0,
+            x: None,
+            y: None,
+            bounds_version: BOUNDS_VERSION,
+        });
+        assert_eq!(kept.width, 1000.0);
+        assert_eq!(kept.height, 640.0);
+    }
+
+    #[test]
+    fn preferences_round_trip_and_default_window_theme() {
+        let empty: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!empty.mini_autohide);
+        assert!(empty.window_theme.is_none());
+
+        let parsed: Preferences =
+            serde_json::from_str(r#"{"mini_autohide":true,"window_theme":"light"}"#).unwrap();
+        assert!(parsed.mini_autohide);
+        assert_eq!(parsed.window_theme.as_deref(), Some("light"));
     }
 }

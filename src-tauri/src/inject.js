@@ -21,7 +21,7 @@
       ? window.matchMedia("(prefers-color-scheme: dark)")
       : null;
   const REPO_URL = "https://github.com/delaolao/duanju";
-  const APP_VERSION_FALLBACK = "0.2.1";
+  const APP_VERSION_FALLBACK = "0.2.2";
 
   function readThemePref() {
     try {
@@ -34,6 +34,7 @@
 
   let themePref = readThemePref();
   let themeClickBound = false;
+  let lastSentWindowTheme = "";
 
   // 红果网页端仅用 sessionStorage 记忆画质且默认 720p；
   // 在页面脚本运行前将持久化偏好（默认 1080p，未登录时网页端会自动回退到 720p）写入 sessionStorage
@@ -92,7 +93,12 @@
         --hg-bg: #0b120d;
         --hg-panel: rgba(15, 24, 17, 0.9);
         --hg-panel-solid: #121c15;
-        --hg-menu: rgba(16, 26, 18, 0.97);
+        --hg-menu: #101a12;
+        --hg-control: #17261b;
+        --hg-control-hover: #213324;
+        --hg-chip: #1b2c20;
+        --hg-row: #142117;
+        --hg-accent-tint: #22311b;
         --hg-ink: #e8f0de;
         --hg-ink-2: #c6d4b6;
         --hg-muted: #93a686;
@@ -123,7 +129,12 @@
         --hg-bg: #eef0e0;
         --hg-panel: rgba(248, 249, 240, 0.9);
         --hg-panel-solid: #f6f7ee;
-        --hg-menu: rgba(250, 251, 243, 0.98);
+        --hg-menu: #fafbf3;
+        --hg-control: #fbfcf6;
+        --hg-control-hover: #edf1e3;
+        --hg-chip: #f0f3e4;
+        --hg-row: #f1f3e8;
+        --hg-accent-tint: #e7eed6;
         --hg-ink: #1c2616;
         --hg-ink-2: #36452a;
         --hg-muted: #63735a;
@@ -324,7 +335,7 @@
         gap: 2px;
         padding: 2px;
         border-radius: 999px;
-        background: var(--hg-hover);
+        background: var(--hg-control);
         border: 1px solid var(--hg-border);
       }
       .hg-theme-opt {
@@ -345,7 +356,7 @@
         transition: background 0.15s ease, color 0.15s ease;
       }
       .hg-theme-opt:hover {
-        background: var(--hg-hover);
+        background: var(--hg-control-hover);
         color: var(--hg-ink);
       }
       .hg-theme-opt.active {
@@ -358,6 +369,10 @@
         height: 12px;
         display: block;
         flex: 0 0 auto;
+      }
+      .hg-theme-opt span {
+        font-size: inherit;
+        line-height: 1;
       }
       @media (max-width: 760px) {
         .hg-theme-opt span {
@@ -609,11 +624,11 @@
         font-size: 11px;
         padding: 2px 8px;
         border-radius: 999px;
-        background: var(--hg-hover);
+        background: var(--hg-chip);
         color: var(--hg-ink-2);
       }
       .hg-fp-codec-tag {
-        background: var(--hg-accent-soft);
+        background: var(--hg-accent-tint);
         color: var(--hg-accent-strong);
       }
       .hg-fp-actions {
@@ -625,7 +640,7 @@
       .hg-fp-btn {
         appearance: none;
         border: 1px solid var(--hg-border-strong);
-        background: var(--hg-hover);
+        background: var(--hg-control);
         color: var(--hg-ink);
         height: 28px;
         padding: 0 10px;
@@ -638,7 +653,7 @@
         transition: background 0.15s ease, border-color 0.15s ease;
       }
       .hg-fp-btn:hover {
-        background: var(--hg-hover-strong);
+        background: var(--hg-control-hover);
         color: var(--hg-ink);
       }
       .hg-fp-btn.is-on {
@@ -688,11 +703,11 @@
         white-space: nowrap;
       }
       .hg-fp-quality-item:hover {
-        background: var(--hg-hover-strong);
+        background: var(--hg-control-hover);
         color: var(--hg-ink);
       }
       .hg-fp-quality-item.active {
-        background: var(--hg-accent-soft);
+        background: var(--hg-accent-tint);
         color: var(--hg-accent-strong);
         font-weight: 600;
       }
@@ -788,7 +803,7 @@
       .hg-ep-item {
         appearance: none;
         border: 1px solid var(--hg-border);
-        background: var(--hg-hover);
+        background: var(--hg-control);
         color: var(--hg-ink);
         height: 36px;
         border-radius: 8px;
@@ -798,7 +813,7 @@
         transition: background 0.15s ease, border-color 0.15s ease;
       }
       .hg-ep-item:hover {
-        background: var(--hg-hover-strong);
+        background: var(--hg-control-hover);
         color: var(--hg-ink);
       }
       .hg-ep-item.active {
@@ -930,7 +945,7 @@
         height: 18px;
         padding: 0 5px;
         border-radius: 5px;
-        background: var(--hg-hover-strong);
+        background: var(--hg-chip);
         border: 1px solid var(--hg-border-strong);
         color: var(--hg-ink);
         font-size: 11px;
@@ -1015,7 +1030,7 @@
       }
       #hg-shortcut-modal .hg-modal-close {
         border: none;
-        background: var(--hg-hover);
+        background: var(--hg-control);
         color: var(--hg-ink-2);
         width: 24px;
         height: 24px;
@@ -1029,7 +1044,7 @@
         padding: 0;
       }
       #hg-shortcut-modal .hg-modal-close:hover {
-        background: var(--hg-hover-strong);
+        background: var(--hg-control-hover);
         color: var(--hg-ink);
       }
       #hg-shortcut-modal .hg-grid {
@@ -1045,7 +1060,7 @@
         gap: 12px;
         padding: 6px 10px;
         border-radius: 8px;
-        background: var(--hg-hover);
+        background: var(--hg-row);
         font-size: 12px !important;
         line-height: 1.4 !important;
       }
@@ -1058,7 +1073,7 @@
         display: inline-block;
         padding: 2px 6px;
         border-radius: 5px;
-        background: var(--hg-hover-strong);
+        background: var(--hg-chip);
         border: 1px solid var(--hg-border-strong);
         font-size: 11px !important;
         line-height: 1.3 !important;
@@ -1069,6 +1084,16 @@
       .hg-fp-grid::-webkit-scrollbar-thumb,
       #hg-shortcut-modal .hg-modal-card::-webkit-scrollbar-thumb {
         background: var(--hg-border-strong);
+      }
+      /* 抵消官网全局 * { font-size: .35897rem } 对嵌套文本的覆盖 */
+      .hg-theme-opt span,
+      .hg-fp-drawer-head span,
+      #hg-fp-status-text,
+      #hg-recommend-hint .hg-hint-action span {
+        font-size: inherit;
+      }
+      #hg-fp-mini-placeholder > div {
+        font-size: inherit;
       }
     `;
     const mountTarget = document.head || document.documentElement;
@@ -1118,6 +1143,19 @@
       root.setAttribute("data-hg-theme-pref", themePref);
     }
     syncThemeControls();
+    syncNativeWindowTheme(resolved);
+  }
+
+  function syncNativeWindowTheme(resolved) {
+    // The initialization script also runs in sub-frames; only the top-level
+    // document owns the native window title bar.
+    if (window.top !== window.self) return;
+    if (!resolved || lastSentWindowTheme === resolved) return;
+    lastSentWindowTheme = resolved;
+    invoke("set_window_theme", { theme: resolved }).catch(() => {
+      // IPC may not be ready yet during early bootstrap; retry on the next applyTheme().
+      lastSentWindowTheme = "";
+    });
   }
 
   function setThemePref(pref) {

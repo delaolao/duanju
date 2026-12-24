@@ -6,6 +6,7 @@ fn main() {
         tauri_build::Attributes::new().app_manifest(
             tauri_build::AppManifest::new().commands(&[
                 "get_desktop_state",
+                "set_window_theme",
                 "toggle_always_on_top",
                 "toggle_mini_mode",
                 "open_mini_player",
